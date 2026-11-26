@@ -91,3 +91,20 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
 - **Exact Cleaner & Reflow Counters (`kindle_book_test.pdf`):** `4 headers`, `4 footers`, `4 page numbers`, `2 hyphen splits`, `5 headings (H1/H2/H3)`, `4 footnotes isolated`, `3 cross-page joins`, `9 paragraphs repaired` (all surfaced cleanly as EN/SQ chips in the Before/After UI preview).
 - **Live `/Applications/TextuAI.app` Verification:** Rebuilt via `native/build_app.sh`, booted silently (`TERMINAL_OPENED=0`), passed `/api/health` HTTP 200, converted `kindle_book_test.pdf → EPUB` in **16 ms**, and shut down with zero orphan processes.
 
+---
+
+## 7. Brand Identity (Braun / Apple 2030), Portable Runtime & Shareable DMG
+
+- **Official Vector Logo Assets (5-Color Open-Book Mark, Zero Top Bar):**
+  - [`frontend/assets/logo-textuai-on-dark.svg`](file:///Users/florent/Desktop/TextuAI/frontend/assets/logo-textuai-on-dark.svg) (`#F5F5F7` squircle, `#0B0B0D` blank left page, 5 curved right-page format lines in `#EA7600`, `#E53935`, `#10B981`, `#3B82F6`, `#8E8E93`)
+  - [`frontend/assets/logo-textuai-on-light.svg`](file:///Users/florent/Desktop/TextuAI/frontend/assets/logo-textuai-on-light.svg) (`#0B0B0D` squircle, `#F5F5F7` blank left page, 5 curved right-page format lines)
+  - Embedded into `/Applications/TextuAI.app/Contents/Resources/AppIcon.icns` (`288 KB`, 16px–1024px via `iconutil`) and auto-swapped in the studio top bar on Dark / Light toggle.
+- **Design System & Author Credit:** Applied `#0B0B0D` / `#141417` / `#F5F5F7` / `#FFFFFF` / `#8E8E93` monochrome hairline system with restrained `#EA7600` (Blender Orange) primary CTA & switch accent, 5 format dots (`TXT`, `MD`, `PDF`, `EPUB`, `RTF`), `-0.02em` heading tracking, tabular numerals, and understated 11px bottom signature + macOS About / `Info.plist` credit (`"Vibe coded by Florent Kurtalani · Built with Antigravity"`).
+- **Portability Audit (Apple Silicon M1–M6):**
+  - Bundled standalone relocatable arm64 Python 3.12 (`Contents/Resources/runtime/python`) + sanitized `site-packages` + relative symlinks + portable `Info.plist`.
+  - Fixed `rsync` exclude anchoring so `numpy._pytesttester` remains intact and `mlx-vlm` reports `mlx_available: true` in the portable bundle.
+  - Verified via `grep -rnI "/Users/florent"` and symlink audit across `/Applications/TextuAI.app/Contents/Resources/runtime` and `Contents/Info.plist`: **`TEXT_MATCHES=0`**, **`SYMLINK_MATCHES=0`**.
+- **Shareable Disk Image:** Built via [`native/make_dmg.sh`](file:///Users/florent/Desktop/TextuAI/native/make_dmg.sh) → [`dist/TextuAI-AppleSilicon.dmg`](file:///Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg) (`484 MB`), containing `TextuAI.app`, `/Applications` symlink, and bilingual EN/SQ `README_SHARE.txt`.
+- **Visual & Automated QA:** Live `WKWebView` screenshots verified in Dark (EN) and Light (SQ) with `0` console errors, `MLX Ready` / `MLX Gati` green dot, and **49/49 pytest passing** (`7.53s`).
+
+

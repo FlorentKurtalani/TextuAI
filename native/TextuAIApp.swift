@@ -16,9 +16,9 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
     private var hasRevealedWebView = false
     private var activeDownloads: Set<WKDownload> = []
 
-    private let obsidianColor = NSColor(red: 0.039, green: 0.039, blue: 0.047, alpha: 1.0)
+    private let obsidianColor = NSColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1.0)
     private let alabasterColor = NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1.0)
-    private let secondaryTextColor = NSColor(red: 0.596, green: 0.596, blue: 0.639, alpha: 1.0)
+    private let secondaryTextColor = NSColor(red: 0.557, green: 0.557, blue: 0.576, alpha: 1.0)
 
     // MARK: - Application Lifecycle
 
@@ -51,13 +51,15 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
     // MARK: - Workspace & Networking Helpers
 
     private func resolveWorkspacePath() -> String {
-        // Prefer self-contained bundled runtime inside TextuAI.app/Contents/Resources/runtime
-        // (avoids macOS Desktop TCC prompts and keeps /Applications/TextuAI.app portable).
+        // Prefer self-contained portable runtime inside TextuAI.app/Contents/Resources/runtime
+        // (zero Desktop TCC prompts, zero external user-home Python dependencies).
         if let resourceURL = Bundle.main.resourceURL {
             let bundledRuntime = resourceURL.appendingPathComponent("runtime", isDirectory: true)
-            if FileManager.default.isExecutableFile(
-                atPath: bundledRuntime.appendingPathComponent(".venv/bin/python").path
-            ) {
+            let portablePython = bundledRuntime.appendingPathComponent("python/bin/python3.12").path
+            let venvPython = bundledRuntime.appendingPathComponent(".venv/bin/python").path
+            if FileManager.default.isExecutableFile(atPath: portablePython)
+                || FileManager.default.isExecutableFile(atPath: venvPython)
+            {
                 return bundledRuntime.path
             }
         }
@@ -117,9 +119,14 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
     // MARK: - Backend Process Management
 
     private func launchBackend(workspacePath: String, port: UInt16) throws {
-        let pythonPath = URL(fileURLWithPath: workspacePath)
-            .appendingPathComponent(".venv/bin/python")
-            .path
+        let workspaceURL = URL(fileURLWithPath: workspacePath, isDirectory: true)
+        let portablePythonHome = workspaceURL.appendingPathComponent("python", isDirectory: true)
+        let portablePythonBin = portablePythonHome.appendingPathComponent("bin/python3.12").path
+        let venvPythonBin = workspaceURL.appendingPathComponent(".venv/bin/python").path
+        let sitePackages = workspaceURL.appendingPathComponent(".venv/lib/python3.12/site-packages").path
+
+        let usePortablePython = FileManager.default.isExecutableFile(atPath: portablePythonBin)
+        let pythonPath = usePortablePython ? portablePythonBin : venvPythonBin
 
         guard FileManager.default.isExecutableFile(atPath: pythonPath) else {
             throw NSError(
@@ -147,9 +154,18 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         self.logFileHandle = handle
 
         var env = ProcessInfo.processInfo.environment
-        let existingPath = env["PATH"] ?? ""
         let standardPaths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = existingPath.isEmpty ? standardPaths : "\(existingPath):\(standardPaths)"
+        let venvBin = workspaceURL.appendingPathComponent(".venv/bin").path
+        let portableBin = portablePythonHome.appendingPathComponent("bin").path
+        let existingPath = env["PATH"] ?? ""
+        if usePortablePython {
+            env["PYTHONHOME"] = portablePythonHome.path
+            env["PYTHONPATH"] = "\(workspacePath):\(sitePackages)"
+            env["PYTHONNOUSERSITE"] = "1"
+            env["PATH"] = "\(venvBin):\(portableBin):\(standardPaths)"
+        } else {
+            env["PATH"] = existingPath.isEmpty ? standardPaths : "\(existingPath):\(standardPaths)"
+        }
         env["PYTHONUNBUFFERED"] = "1"
         env["TEXTUAI_NATIVE"] = "1"
 
@@ -395,11 +411,12 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         // App Menu (TextuAI)
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "TextuAI")
-        appMenu.addItem(
+        let aboutItem = appMenu.addItem(
             withTitle: "About TextuAI",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            action: #selector(showAboutPanel(_:)),
             keyEquivalent: ""
         )
+        aboutItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide TextuAI",
@@ -476,6 +493,22 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+
+    @objc private func showAboutPanel(_ sender: Any?) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let credits = NSAttributedString(
+            string: "Vibe coded by Florent Kurtalani · Built with Antigravity",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: secondaryTextColor,
+                .paragraphStyle: style,
+            ]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .credits: credits,
+        ])
     }
 
     @objc private func handleOpenCommand(_ sender: Any?) {

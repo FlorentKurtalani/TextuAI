@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- TextuAI — Distilled Typography (On Dark: Ivory Squircle + Obsidian Left Page + 5 Accent Right Lines) -->
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="#F5F5F7" />
+  <rect x="36" y="36" width="952" height="952" rx="220" stroke="#0B0B0D" stroke-opacity="0.08" stroke-width="8" />
+
+  <!-- Left Page: Clean Blank Monochrome Outline (Raw Document) -->
+  <path
+    d="M 504 352 C 424 306, 316 300, 224 322 L 224 686 C 316 664, 424 670, 504 716 Z"
+    stroke="#0B0B0D"
+    stroke-width="38"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Right Page: 5 Distilled Curved Format Lines (Top -> Bottom: Orange, Crimson, Emerald, Cobalt, Slate) -->
+  <path d="M 578 366 C 646 334, 728 330, 800 344" stroke="#EA7600" stroke-width="38" stroke-linecap="round" />
+  <path d="M 578 446 C 646 414, 728 410, 800 424" stroke="#E53935" stroke-width="38" stroke-linecap="round" />
+  <path d="M 578 526 C 646 494, 728 490, 800 504" stroke="#10B981" stroke-width="38" stroke-linecap="round" />
+  <path d="M 578 606 C 646 574, 728 570, 800 584" stroke="#3B82F6" stroke-width="38" stroke-linecap="round" />
+  <path d="M 578 686 C 646 654, 728 650, 800 664" stroke="#8E8E93" stroke-width="38" stroke-linecap="round" />
+</svg>

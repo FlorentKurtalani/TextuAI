@@ -13,11 +13,8 @@
     <header class="topbar" id="topbar">
       <div class="topbar-left">
         <div class="brand" aria-label="TextuAI">
-          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" stroke="currentColor" stroke-width="1.6" />
-            <path d="M7.5 8.5H16.5M12 8.5V16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-            <circle cx="16.2" cy="15.8" r="1.1" fill="currentColor" />
-          </svg>
+          <img src="assets/logo-textuai-on-dark.svg" alt="" class="brand-logo logo-dark" width="24" height="24" aria-hidden="true" />
+          <img src="assets/logo-textuai-on-light.svg" alt="" class="brand-logo logo-light" width="24" height="24" aria-hidden="true" />
           <span class="brand-name">TextuAI</span>
         </div>
       </div>
@@ -103,11 +100,11 @@
             <div class="control-block">
               <span class="control-label" data-i18n="controls.outputFormat">Output Format</span>
               <div class="format-pills" id="formatPills" role="radiogroup" aria-label="Output format">
-                <button type="button" class="format-pill" data-format="txt" role="radio" aria-checked="false">TXT</button>
-                <button type="button" class="format-pill is-active" data-format="md" role="radio" aria-checked="true">MD</button>
-                <button type="button" class="format-pill" data-format="pdf" role="radio" aria-checked="false">PDF</button>
-                <button type="button" class="format-pill" data-format="epub" role="radio" aria-checked="false">EPUB</button>
-                <button type="button" class="format-pill" data-format="rtf" role="radio" aria-checked="false">RTF</button>
+                <button type="button" class="format-pill" data-format="txt" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-txt" aria-hidden="true"></span><span>TXT</span></button>
+                <button type="button" class="format-pill is-active" data-format="md" role="radio" aria-checked="true"><span class="fmt-dot fmt-dot-md" aria-hidden="true"></span><span>MD</span></button>
+                <button type="button" class="format-pill" data-format="pdf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-pdf" aria-hidden="true"></span><span>PDF</span></button>
+                <button type="button" class="format-pill" data-format="epub" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-epub" aria-hidden="true"></span><span>EPUB</span></button>
+                <button type="button" class="format-pill" data-format="rtf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-rtf" aria-hidden="true"></span><span>RTF</span></button>
               </div>
             </div>
 
@@ -282,6 +279,11 @@
         </section>
       </section>
     </main>
+
+    <!-- Restrained Hairline Bottom Signature -->
+    <footer class="studio-footer" id="studioFooter">
+      <span class="studio-credit">Vibe coded by Florent Kurtalani · Built with Antigravity</span>
+    </footer>
   </div>
 
   <!-- Full-Window Drag & Drop Overlay -->

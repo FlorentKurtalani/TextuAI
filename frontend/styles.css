@@ -4,99 +4,108 @@
    ========================================================================== */
 
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
-  --font-mono: "SF Mono", "Menlo", ui-monospace, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "Menlo", monospace;
 
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --duration: 180ms;
 
   --topbar-height: 52px;
-  --sidebar-width: 340px;
+  --footer-height: 28px;
+  --sidebar-width: 344px;
 
-  /* Default: Obsidian Studio (Dark) */
-  --bg-canvas: #0A0A0C;
-  --bg-surface: #121216;
-  --bg-elevated: #19191F;
-  --bg-hover: #212129;
-  --bg-active-row: rgba(255, 255, 255, 0.06);
+  /* Default: Braun / Apple 2030 Obsidian Studio (Dark) */
+  --bg-canvas: #0B0B0D;
+  --bg-surface: #141417;
+  --bg-elevated: #1C1C21;
+  --bg-hover: #232329;
+  --bg-active-row: rgba(245, 245, 247, 0.06);
 
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --border-focus: rgba(255, 255, 255, 0.32);
+  --border-hairline: rgba(245, 245, 247, 0.09);
+  --border-strong: rgba(245, 245, 247, 0.16);
+  --border-focus: #EA7600;
 
   --text-primary: #F5F5F7;
-  --text-secondary: #9898A3;
-  --text-muted: #5E5E6A;
+  --text-secondary: #8E8E93;
+  --text-muted: #6C6C72;
 
-  --accent: #EAEAF0;
-  --accent-hover: #FFFFFF;
-  --accent-ink: #0A0A0C;
+  /* Primary Restrained Brand Accent: Blender Orange */
+  --accent: #EA7600;
+  --accent-hover: #F58414;
+  --accent-ink: #FFFFFF;
 
-  --status-ok: #34D399;
-  --status-ok-bg: rgba(52, 211, 153, 0.12);
-  --status-warn: #FBBF24;
-  --status-err: #F87171;
-  --status-err-bg: rgba(248, 113, 113, 0.11);
+  /* 5 Format Accent Tokens */
+  --fmt-txt: #8E8E93;
+  --fmt-md: #3B82F6;
+  --fmt-pdf: #E53935;
+  --fmt-epub: #10B981;
+  --fmt-rtf: #EA7600;
 
-  --diff-del-bg: rgba(239, 68, 68, 0.13);
-  --diff-del-bar: rgba(248, 113, 113, 0.55);
-  --diff-add-bg: rgba(52, 211, 153, 0.13);
-  --diff-add-bar: rgba(52, 211, 153, 0.55);
-  --diff-pad-bg: rgba(255, 255, 255, 0.015);
+  --status-ok: #10B981;
+  --status-ok-bg: rgba(16, 185, 129, 0.12);
+  --status-warn: #EA7600;
+  --status-err: #E53935;
+  --status-err-bg: rgba(229, 57, 53, 0.12);
 
-  --overlay-bg: rgba(10, 10, 12, 0.72);
-  --modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
-  --switch-track: rgba(255, 255, 255, 0.14);
+  --diff-del-bg: rgba(229, 57, 53, 0.12);
+  --diff-del-bar: rgba(229, 57, 53, 0.58);
+  --diff-add-bg: rgba(16, 185, 129, 0.12);
+  --diff-add-bar: rgba(16, 185, 129, 0.58);
+  --diff-pad-bg: rgba(245, 245, 247, 0.015);
+
+  --overlay-bg: rgba(11, 11, 13, 0.74);
+  --modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+  --switch-track: rgba(245, 245, 247, 0.14);
   --switch-thumb: #F5F5F7;
-  --switch-on-track: #EAEAF0;
-  --switch-on-thumb: #0A0A0C;
-  --kbd-bg: rgba(255, 255, 255, 0.08);
-  --kbd-on-accent-bg: rgba(10, 10, 12, 0.12);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+  --switch-on-track: #EA7600;
+  --switch-on-thumb: #FFFFFF;
+  --kbd-bg: rgba(245, 245, 247, 0.08);
+  --kbd-on-accent-bg: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb: rgba(245, 245, 247, 0.14);
+  --scrollbar-thumb-hover: rgba(245, 245, 247, 0.24);
 }
 
 html[data-theme="light"] {
-  --bg-canvas: #F9F9F7;
+  --bg-canvas: #F5F5F7;
   --bg-surface: #FFFFFF;
-  --bg-elevated: #F2F2EE;
-  --bg-hover: #EAEAE5;
-  --bg-active-row: rgba(15, 15, 18, 0.05);
+  --bg-elevated: #ECECEF;
+  --bg-hover: #E4E4E8;
+  --bg-active-row: rgba(11, 11, 13, 0.05);
 
-  --border-hairline: rgba(15, 15, 18, 0.08);
-  --border-strong: rgba(15, 15, 18, 0.18);
-  --border-focus: rgba(15, 15, 18, 0.36);
+  --border-hairline: rgba(11, 11, 13, 0.10);
+  --border-strong: rgba(11, 11, 13, 0.18);
+  --border-focus: #EA7600;
 
-  --text-primary: #111114;
-  --text-secondary: #5A5A65;
-  --text-muted: #8E8E99;
+  --text-primary: #0B0B0D;
+  --text-secondary: #636369;
+  --text-muted: #8E8E93;
 
-  --accent: #111114;
-  --accent-hover: #25252B;
-  --accent-ink: #FAFAFA;
+  --accent: #EA7600;
+  --accent-hover: #D46A00;
+  --accent-ink: #FFFFFF;
 
-  --status-ok: #059669;
-  --status-ok-bg: rgba(5, 150, 105, 0.1);
-  --status-warn: #D97706;
-  --status-err: #DC2626;
-  --status-err-bg: rgba(220, 38, 38, 0.08);
+  --status-ok: #10B981;
+  --status-ok-bg: rgba(16, 185, 129, 0.10);
+  --status-warn: #EA7600;
+  --status-err: #E53935;
+  --status-err-bg: rgba(229, 57, 53, 0.09);
 
-  --diff-del-bg: rgba(220, 38, 38, 0.09);
-  --diff-del-bar: rgba(220, 38, 38, 0.45);
-  --diff-add-bg: rgba(5, 150, 105, 0.09);
-  --diff-add-bar: rgba(5, 150, 105, 0.48);
-  --diff-pad-bg: rgba(15, 15, 18, 0.02);
+  --diff-del-bg: rgba(229, 57, 53, 0.08);
+  --diff-del-bar: rgba(229, 57, 53, 0.48);
+  --diff-add-bg: rgba(16, 185, 129, 0.09);
+  --diff-add-bar: rgba(16, 185, 129, 0.50);
+  --diff-pad-bg: rgba(11, 11, 13, 0.02);
 
-  --overlay-bg: rgba(249, 249, 247, 0.78);
-  --modal-shadow: 0 24px 64px rgba(15, 15, 18, 0.12);
-  --switch-track: rgba(15, 15, 18, 0.14);
+  --overlay-bg: rgba(245, 245, 247, 0.78);
+  --modal-shadow: 0 24px 64px rgba(11, 11, 13, 0.12);
+  --switch-track: rgba(11, 11, 13, 0.14);
   --switch-thumb: #FFFFFF;
-  --switch-on-track: #111114;
+  --switch-on-track: #EA7600;
   --switch-on-thumb: #FFFFFF;
-  --kbd-bg: rgba(15, 15, 18, 0.07);
-  --kbd-on-accent-bg: rgba(255, 255, 255, 0.16);
-  --scrollbar-thumb: rgba(15, 15, 18, 0.15);
-  --scrollbar-thumb-hover: rgba(15, 15, 18, 0.28);
+  --kbd-bg: rgba(11, 11, 13, 0.07);
+  --kbd-on-accent-bg: rgba(255, 255, 255, 0.22);
+  --scrollbar-thumb: rgba(11, 11, 13, 0.15);
+  --scrollbar-thumb-hover: rgba(11, 11, 13, 0.28);
 }
 
 /* Reset & Base */
@@ -213,16 +222,21 @@ body.is-native .topbar {
   color: var(--text-primary);
 }
 
-.brand-mark {
+.brand-logo {
   display: block;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  opacity: 0.92;
+  border-radius: 6px;
 }
+
+html[data-theme="dark"] .brand-logo.logo-light { display: none; }
+html[data-theme="light"] .brand-logo.logo-dark { display: none; }
 
 .brand-name {
   font-size: 14.5px;
-  font-weight: 550;
-  letter-spacing: -0.025em;
+  font-weight: 560;
+  letter-spacing: -0.02em;
 }
 
 /* Hairline Pills & Segmented Controls */
@@ -705,15 +719,39 @@ html[data-theme="light"] .icon-moon { display: none; }
 }
 
 .format-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   height: 28px;
   border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 550;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--text-secondary);
-  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
 }
+
+.fmt-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity var(--duration) var(--ease), transform var(--duration) var(--ease);
+}
+
+.format-pill.is-active .fmt-dot,
+.format-pill:hover .fmt-dot {
+  opacity: 1;
+}
+
+.fmt-dot-txt { background-color: var(--fmt-txt); }
+.fmt-dot-md { background-color: var(--fmt-md); }
+.fmt-dot-pdf { background-color: var(--fmt-pdf); }
+.fmt-dot-epub { background-color: var(--fmt-epub); }
+.fmt-dot-rtf { background-color: var(--fmt-rtf); }
 
 .format-pill:hover {
   color: var(--text-primary);
@@ -1607,4 +1645,45 @@ html[data-theme="light"] .icon-moon { display: none; }
   .hairline-btn span {
     display: none;
   }
+}
+
+/* ==========================================================================
+   Braun / Apple 2030 Typography Precision & Subtle Author Signature Footer
+   ========================================================================== */
+
+h1, h2, h3, .dropzone-title, .preview-title, .modal-title {
+  letter-spacing: -0.02em;
+}
+
+.count-pill,
+.stat-chip,
+.diff-col-stat,
+.diff-line-no,
+.queue-item-meta,
+.progress-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-footer {
+  height: var(--footer-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 20px;
+  border-top: 1px solid var(--border-hairline);
+  background-color: var(--bg-canvas);
+  user-select: none;
+  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
+}
+
+.studio-credit {
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.005em;
+  color: #8E8E93;
+}
+
+.toast {
+  bottom: 42px;
 }
