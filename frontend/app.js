@@ -1,0 +1,1616 @@
+/* ==========================================================================
+   TextuAI — Studio Controller (Zero-dependency ES2022 SPA)
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const i18n = window.TextuI18n;
+  const THEME_STORAGE_KEY = "textuai.theme";
+  const FORMAT_STORAGE_KEY = "textuai.outputFormat";
+
+  const SUPPORTED_EXTENSIONS = new Set([
+    "pdf", "epub", "mobi", "azw3", "rtf", "txt", "md", "markdown", "fdx",
+    "png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "webp"
+  ]);
+
+  /* ------------------------------------------------------------------------
+     Application State
+     ------------------------------------------------------------------------ */
+  const state = {
+    theme: "dark",
+    queue: [],            // [{ id, file, name, size, ext, status, result, error }]
+    selectedId: null,
+    outputFormat: "md",   // txt | md | pdf | epub | rtf
+    cleanBookText: true,
+    mlxPolish: false,
+    ocrEnabled: true,
+    ocrEngine: "mlx",     // mlx | vision
+    preserveStructure: true,
+    viewMode: "split",    // split | after | before
+    isConverting: false,
+    health: null,
+    models: [],
+    activeDownloads: new Map(), // modelId -> { timerId, status, progress, downloaded_mb, total_mb, error }
+    modalOpen: false
+  };
+
+  let idCounter = 1;
+  let dragDepth = 0;
+  let toastTimer = null;
+  let copyResetTimer = null;
+  let scrollSyncSource = null;
+
+  /* ------------------------------------------------------------------------
+     DOM References
+     ------------------------------------------------------------------------ */
+  const dom = {
+    langBtns: () => document.querySelectorAll("[data-lang-btn]"),
+    themeToggleBtn: document.getElementById("themeToggleBtn"),
+    mlxStatusBtn: document.getElementById("mlxStatusBtn"),
+    mlxStatusDot: document.getElementById("mlxStatusDot"),
+    mlxStatusLabel: document.getElementById("mlxStatusLabel"),
+
+    emptyStage: document.getElementById("emptyStage"),
+    emptyDropzone: document.getElementById("emptyDropzone"),
+    emptyChooseBtn: document.getElementById("emptyChooseBtn"),
+
+    workspace: document.getElementById("workspace"),
+    queueCount: document.getElementById("queueCount"),
+    queueList: document.getElementById("queueList"),
+    addMoreBtn: document.getElementById("addMoreBtn"),
+    clearQueueBtn: document.getElementById("clearQueueBtn"),
+
+    formatBtns: () => document.querySelectorAll("[data-format]"),
+    toggleCleanBook: document.getElementById("toggleCleanBook"),
+    polishSubControl: document.getElementById("polishSubControl"),
+    toggleMlxPolish: document.getElementById("toggleMlxPolish"),
+    toggleOcr: document.getElementById("toggleOcr"),
+    ocrEngineSubControl: document.getElementById("ocrEngineSubControl"),
+    ocrEngineBtns: () => document.querySelectorAll("[data-ocr-engine]"),
+    toggleStructure: document.getElementById("toggleStructure"),
+    convertBtn: document.getElementById("convertBtn"),
+    convertSpinner: document.getElementById("convertSpinner"),
+    convertBtnLabel: document.getElementById("convertBtnLabel"),
+    convertKbd: document.getElementById("convertKbd"),
+
+    previewTitle: document.getElementById("previewTitle"),
+    previewLangBadge: document.getElementById("previewLangBadge"),
+    previewOcrBadge: document.getElementById("previewOcrBadge"),
+    viewModeBtns: () => document.querySelectorAll("[data-view-mode]"),
+    copyBtn: document.getElementById("copyBtn"),
+    copyBtnLabel: document.getElementById("copyBtnLabel"),
+    downloadBtn: document.getElementById("downloadBtn"),
+    revealBtn: document.getElementById("revealBtn"),
+
+    statsBar: document.getElementById("statsBar"),
+    previewPending: document.getElementById("previewPending"),
+    pendingRoute: document.getElementById("pendingRoute"),
+    previewLoading: document.getElementById("previewLoading"),
+    previewError: document.getElementById("previewError"),
+    previewErrorMsg: document.getElementById("previewErrorMsg"),
+
+    splitDiffView: document.getElementById("splitDiffView"),
+    beforeStat: document.getElementById("beforeStat"),
+    afterStat: document.getElementById("afterStat"),
+    diffScrollLeft: document.getElementById("diffScrollLeft"),
+    diffScrollRight: document.getElementById("diffScrollRight"),
+    diffLinesLeft: document.getElementById("diffLinesLeft"),
+    diffLinesRight: document.getElementById("diffLinesRight"),
+
+    singleView: document.getElementById("singleView"),
+    singleScroll: document.getElementById("singleScroll"),
+    singleContent: document.getElementById("singleContent"),
+
+    dragOverlay: document.getElementById("dragOverlay"),
+
+    modelModal: document.getElementById("modelModal"),
+    closeModalBtn: document.getElementById("closeModalBtn"),
+    hardwareInfoText: document.getElementById("hardwareInfoText"),
+    modelsList: document.getElementById("modelsList"),
+
+    toast: document.getElementById("toast"),
+    fileInput: document.getElementById("fileInput")
+  };
+
+  /* ------------------------------------------------------------------------
+     Utility Helpers
+     ------------------------------------------------------------------------ */
+  function getExtension(filename) {
+    const idx = filename.lastIndexOf(".");
+    if (idx <= 0) return "";
+    return filename.slice(idx + 1).toLowerCase();
+  }
+
+  function formatBadgeLabel(ext) {
+    if (ext === "markdown") return "MD";
+    if (ext === "jpeg") return "JPG";
+    if (ext === "tiff") return "TIF";
+    return (ext || "FILE").toUpperCase().slice(0, 4);
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatSizeMb(mb) {
+    if (!Number.isFinite(mb) || mb <= 0) return "";
+    if (mb >= 1000) return `~${(mb / 1024).toFixed(2)} GB`;
+    return `${Math.round(mb)} MB`;
+  }
+
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function encodeModelPath(modelId) {
+    return String(modelId)
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+  }
+
+  function showToast(message) {
+    if (!message) return;
+    dom.toast.textContent = message;
+    dom.toast.classList.remove("is-hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      dom.toast.classList.add("is-hidden");
+    }, 2400);
+  }
+
+  function getSelectedItem() {
+    if (!state.selectedId) return null;
+    return state.queue.find((item) => item.id === state.selectedId) || null;
+  }
+
+  function getEffectiveOcrMode() {
+    if (!state.ocrEnabled) return "off";
+    return state.ocrEngine === "vision" ? "vision" : "mlx";
+  }
+
+  /* ------------------------------------------------------------------------
+     Theme & Language Management
+     ------------------------------------------------------------------------ */
+  function setTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    state.theme = next;
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function loadInitialTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark") {
+        setTheme(saved);
+        return;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+    setTheme("dark");
+  }
+
+  function loadInitialFormat() {
+    try {
+      const saved = localStorage.getItem(FORMAT_STORAGE_KEY);
+      if (["txt", "md", "pdf", "epub", "rtf"].includes(saved)) {
+        state.outputFormat = saved;
+      }
+    } catch (_) {
+      // Ignore
+    }
+    renderFormatPills();
+  }
+
+  function syncLangButtons() {
+    const active = i18n.getLang();
+    dom.langBtns().forEach((btn) => {
+      const isCurrent = btn.getAttribute("data-lang-btn") === active;
+      btn.classList.toggle("is-active", isCurrent);
+      btn.setAttribute("aria-pressed", String(isCurrent));
+    });
+  }
+
+  function applyNativeShellClass() {
+    const urlNative = new URLSearchParams(window.location.search).get("native") === "1";
+    const isNative = Boolean(window.TEXTUAI_NATIVE || urlNative);
+    document.body.classList.toggle("is-native", isNative);
+  }
+
+  /* ------------------------------------------------------------------------
+     Queue & Workspace State Rendering
+     ------------------------------------------------------------------------ */
+  function enqueueFiles(fileList) {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    let added = 0;
+    let skipped = 0;
+    let firstAddedId = null;
+
+    for (const file of incoming) {
+      if (!file || !file.name) continue;
+      const ext = getExtension(file.name);
+      if (ext && !SUPPORTED_EXTENSIONS.has(ext)) {
+        skipped += 1;
+        continue;
+      }
+      const id = `file-${idCounter++}`;
+      state.queue.push({
+        id,
+        file,
+        name: file.name,
+        size: file.size || 0,
+        ext,
+        status: "queued",
+        result: null,
+        error: null
+      });
+      if (!firstAddedId) firstAddedId = id;
+      added += 1;
+    }
+
+    if (skipped > 0) {
+      showToast(i18n.t("toast.unsupported"));
+    }
+
+    if (added > 0) {
+      if (!state.selectedId || !getSelectedItem()) {
+        state.selectedId = firstAddedId;
+      }
+      renderWorkspace();
+    }
+  }
+
+  function removeFile(id) {
+    const idx = state.queue.findIndex((item) => item.id === id);
+    if (idx === -1) return;
+    state.queue.splice(idx, 1);
+
+    if (state.selectedId === id) {
+      const next = state.queue[idx] || state.queue[idx - 1] || null;
+      state.selectedId = next ? next.id : null;
+    }
+    renderWorkspace();
+  }
+
+  function clearQueue() {
+    if (state.isConverting) return;
+    state.queue = [];
+    state.selectedId = null;
+    renderWorkspace();
+  }
+
+  function renderWorkspace() {
+    const hasFiles = state.queue.length > 0;
+    dom.emptyStage.classList.toggle("is-hidden", hasFiles);
+    dom.workspace.classList.toggle("is-hidden", !hasFiles);
+
+    if (!hasFiles) return;
+
+    renderQueueList();
+    renderConvertButton();
+    renderPreview();
+  }
+
+  function renderQueueList() {
+    dom.queueCount.textContent = String(state.queue.length);
+    const frag = document.createDocumentFragment();
+
+    for (const item of state.queue) {
+      const li = document.createElement("li");
+      li.className = "queue-item" + (item.id === state.selectedId ? " is-selected" : "");
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(item.id === state.selectedId));
+      li.dataset.fileId = item.id;
+
+      const badge = document.createElement("span");
+      badge.className = "format-badge";
+      badge.textContent = formatBadgeLabel(item.ext);
+
+      const info = document.createElement("div");
+      info.className = "queue-item-info";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "queue-item-name";
+      nameEl.textContent = item.name;
+      nameEl.title = item.name;
+
+      const subEl = document.createElement("span");
+      subEl.className = "queue-item-sub";
+
+      const sizeSpan = document.createElement("span");
+      sizeSpan.textContent = formatBytes(item.size);
+      subEl.appendChild(sizeSpan);
+
+      const dotSpan = document.createElement("span");
+      dotSpan.textContent = "·";
+      subEl.appendChild(dotSpan);
+
+      const statusSpan = document.createElement("span");
+      statusSpan.className = `queue-status-text is-${item.status}`;
+      if (item.status === "done" && item.result && item.result.duration_ms) {
+        statusSpan.textContent = `${i18n.t("queue.status.done")} · ${formatDuration(item.result.duration_ms)}`;
+      } else {
+        statusSpan.textContent = i18n.t(`queue.status.${item.status}`);
+      }
+      subEl.appendChild(statusSpan);
+
+      info.appendChild(nameEl);
+      info.appendChild(subEl);
+
+      const right = document.createElement("div");
+      right.className = "queue-item-right";
+
+      const stateIcon = document.createElement("span");
+      stateIcon.className = `queue-state-icon is-${item.status}`;
+      if (item.status === "converting") {
+        const sp = document.createElement("span");
+        sp.className = "mini-spinner";
+        stateIcon.appendChild(sp);
+      } else if (item.status === "done") {
+        stateIcon.innerHTML =
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>';
+      } else if (item.status === "error") {
+        stateIcon.innerHTML =
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/></svg>';
+      }
+      right.appendChild(stateIcon);
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "queue-remove-btn";
+      removeBtn.title = i18n.t("queue.remove");
+      removeBtn.setAttribute("aria-label", i18n.t("queue.remove"));
+      removeBtn.disabled = state.isConverting;
+      removeBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+      removeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removeFile(item.id);
+      });
+      right.appendChild(removeBtn);
+
+      li.appendChild(badge);
+      li.appendChild(info);
+      li.appendChild(right);
+
+      li.addEventListener("click", () => {
+        state.selectedId = item.id;
+        renderQueueList();
+        renderPreview();
+      });
+
+      frag.appendChild(li);
+    }
+
+    dom.queueList.innerHTML = "";
+    dom.queueList.appendChild(frag);
+  }
+
+  function renderFormatPills() {
+    dom.formatBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-format") === state.outputFormat;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+
+  function renderToggleSubControls() {
+    dom.toggleCleanBook.checked = state.cleanBookText;
+    dom.polishSubControl.classList.toggle("is-hidden", !state.cleanBookText);
+    dom.toggleMlxPolish.checked = state.mlxPolish;
+
+    dom.toggleOcr.checked = state.ocrEnabled;
+    dom.ocrEngineSubControl.classList.toggle("is-hidden", !state.ocrEnabled);
+    dom.ocrEngineBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-ocr-engine") === state.ocrEngine;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    dom.toggleStructure.checked = state.preserveStructure;
+  }
+
+  function renderConvertButton() {
+    const count = state.queue.length;
+    dom.convertBtn.disabled = state.isConverting || count === 0;
+    dom.convertSpinner.classList.toggle("is-hidden", !state.isConverting);
+    dom.convertKbd.classList.toggle("is-hidden", state.isConverting);
+
+    if (state.isConverting) {
+      dom.convertBtnLabel.textContent = i18n.t("controls.converting");
+    } else if (count > 1) {
+      dom.convertBtnLabel.textContent = i18n.t("controls.convertBatch", { n: count });
+    } else {
+      dom.convertBtnLabel.textContent = i18n.t("controls.convert");
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Preview Rendering & Line-Level Diff
+     ------------------------------------------------------------------------ */
+  function renderViewModeButtons() {
+    dom.viewModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-view-mode") === state.viewMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  function renderPreview() {
+    const item = getSelectedItem();
+    renderViewModeButtons();
+
+    if (!item) {
+      dom.previewTitle.textContent = "—";
+      dom.previewLangBadge.classList.add("is-hidden");
+      dom.previewOcrBadge.classList.add("is-hidden");
+      dom.statsBar.classList.add("is-hidden");
+      setPreviewActionsEnabled(false, false);
+      showPreviewStage("pending");
+      return;
+    }
+
+    dom.previewTitle.textContent = (item.result && item.result.output_filename)
+      ? item.result.output_filename
+      : item.name;
+    dom.previewTitle.title = dom.previewTitle.textContent;
+
+    const meta = item.result && item.result.metadata ? item.result.metadata : null;
+    if (meta && meta.language) {
+      const langKey = `preview.lang.${meta.language}`;
+      const translated = i18n.t(langKey);
+      dom.previewLangBadge.textContent = translated === langKey ? meta.language.toUpperCase() : translated;
+      dom.previewLangBadge.classList.remove("is-hidden");
+    } else {
+      dom.previewLangBadge.classList.add("is-hidden");
+    }
+
+    if (meta && meta.ocr_engine_used && meta.ocr_engine_used !== "none") {
+      dom.previewOcrBadge.textContent = meta.ocr_engine_used.toUpperCase();
+      dom.previewOcrBadge.classList.remove("is-hidden");
+    } else {
+      dom.previewOcrBadge.classList.add("is-hidden");
+    }
+
+    if (item.status === "converting") {
+      dom.statsBar.classList.add("is-hidden");
+      setPreviewActionsEnabled(false, false);
+      showPreviewStage("loading");
+      return;
+    }
+
+    if (item.status === "error") {
+      dom.statsBar.classList.add("is-hidden");
+      setPreviewActionsEnabled(false, false);
+      dom.previewErrorMsg.textContent = item.error || i18n.t("preview.errorTitle");
+      showPreviewStage("error");
+      return;
+    }
+
+    if (item.status !== "done" || !item.result) {
+      dom.statsBar.classList.add("is-hidden");
+      setPreviewActionsEnabled(false, false);
+      dom.pendingRoute.textContent = `${item.name}  →  .${state.outputFormat}`;
+      showPreviewStage("pending");
+      return;
+    }
+
+    // Completed item
+    const res = item.result;
+    setPreviewActionsEnabled(true, Boolean(res.output_path));
+    renderStatsBar(res.stats);
+
+    const beforeText = typeof res.before_text === "string" ? res.before_text : "";
+    const afterText = typeof res.after_text === "string" ? res.after_text : "";
+
+    if (state.viewMode === "split") {
+      renderSplitDiff(beforeText, afterText);
+      showPreviewStage("split");
+    } else if (state.viewMode === "after") {
+      dom.singleContent.textContent = afterText;
+      dom.singleContent.classList.toggle("is-mono", state.outputFormat === "md");
+      dom.singleScroll.scrollTop = 0;
+      showPreviewStage("single");
+    } else {
+      dom.singleContent.textContent = beforeText;
+      dom.singleContent.classList.add("is-mono");
+      dom.singleScroll.scrollTop = 0;
+      showPreviewStage("single");
+    }
+  }
+
+  function setPreviewActionsEnabled(hasOutput, hasPath) {
+    dom.copyBtn.disabled = !hasOutput;
+    dom.downloadBtn.disabled = !hasOutput;
+    dom.revealBtn.disabled = !(hasOutput && hasPath);
+  }
+
+  function showPreviewStage(which) {
+    dom.previewPending.classList.toggle("is-hidden", which !== "pending");
+    dom.previewLoading.classList.toggle("is-hidden", which !== "loading");
+    dom.previewError.classList.toggle("is-hidden", which !== "error");
+    dom.splitDiffView.classList.toggle("is-hidden", which !== "split");
+    dom.singleView.classList.toggle("is-hidden", which !== "single");
+  }
+
+  function renderStatsBar(stats) {
+    if (!stats || typeof stats !== "object") {
+      dom.statsBar.classList.add("is-hidden");
+      dom.statsBar.innerHTML = "";
+      return;
+    }
+
+    const chips = [];
+    const addCounter = (value, baseKey, positive) => {
+      const n = Number(value) || 0;
+      if (n > 0) {
+        chips.push({ text: i18n.tPlural(baseKey, n), positive });
+      }
+    };
+
+    addCounter(stats.headers_removed, "stats.headers", true);
+    addCounter(stats.footers_removed, "stats.footers", true);
+    addCounter(stats.page_numbers_removed, "stats.pageNumbers", true);
+    addCounter(stats.hyphens_joined, "stats.hyphens", true);
+    addCounter(stats.paragraphs_repaired, "stats.paragraphs", false);
+    addCounter(stats.ocr_pages, "stats.ocrPages", false);
+    addCounter(stats.ocr_embedded_images, "stats.ocrImages", false);
+    if (stats.mlx_polished) {
+      chips.push({ text: i18n.t("stats.mlxPolished"), positive: true });
+    }
+
+    if (chips.length === 0) {
+      dom.statsBar.classList.add("is-hidden");
+      dom.statsBar.innerHTML = "";
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const chip of chips) {
+      const el = document.createElement("span");
+      el.className = "stat-chip" + (chip.positive ? " is-positive" : "");
+      el.textContent = chip.text;
+      frag.appendChild(el);
+    }
+
+    dom.statsBar.innerHTML = "";
+    dom.statsBar.appendChild(frag);
+    dom.statsBar.classList.remove("is-hidden");
+  }
+
+  /**
+   * Compute aligned side-by-side line diff.
+   * Uses exact LCS when manageable, and fast windowed alignment for huge books.
+   */
+  function computeLineDiff(beforeLines, afterLines) {
+    const m = beforeLines.length;
+    const n = afterLines.length;
+    const rows = [];
+
+    if (m === 0 && n === 0) return rows;
+
+    // Exact LCS for documents up to ~900x900 lines (instant on Apple Silicon)
+    if (m * n <= 850000) {
+      const dp = new Uint32Array((m + 1) * (n + 1));
+      const stride = n + 1;
+
+      for (let i = m - 1; i >= 0; i--) {
+        const bi = beforeLines[i];
+        const rowOff = i * stride;
+        const nextRowOff = (i + 1) * stride;
+        for (let j = n - 1; j >= 0; j--) {
+          if (bi === afterLines[j]) {
+            dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
+          } else {
+            const down = dp[nextRowOff + j];
+            const right = dp[rowOff + j + 1];
+            dp[rowOff + j] = down >= right ? down : right;
+          }
+        }
+      }
+
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (beforeLines[i] === afterLines[j]) {
+          rows.push({ left: beforeLines[i], right: afterLines[j], lNum: i + 1, rNum: j + 1, type: "eq" });
+          i++;
+          j++;
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          rows.push({ left: beforeLines[i], right: null, lNum: i + 1, rNum: null, type: "del" });
+          i++;
+        } else {
+          rows.push({ left: null, right: afterLines[j], lNum: null, rNum: j + 1, type: "add" });
+          j++;
+        }
+      }
+      while (i < m) {
+        rows.push({ left: beforeLines[i], right: null, lNum: i + 1, rNum: null, type: "del" });
+        i++;
+      }
+      while (j < n) {
+        rows.push({ left: null, right: afterLines[j], lNum: null, rNum: j + 1, type: "add" });
+        j++;
+      }
+    } else {
+      // Fast O(N) lookahead alignment for very large multi-hundred-page books
+      let i = 0;
+      let j = 0;
+      const LOOKAHEAD = 16;
+      while (i < m || j < n) {
+        if (i < m && j < n && beforeLines[i] === afterLines[j]) {
+          rows.push({ left: beforeLines[i], right: afterLines[j], lNum: i + 1, rNum: j + 1, type: "eq" });
+          i++;
+          j++;
+          continue;
+        }
+        let matched = false;
+        for (let d = 1; d <= LOOKAHEAD; d++) {
+          if (i + d < m && j < n && beforeLines[i + d] === afterLines[j]) {
+            for (let k = 0; k < d; k++) {
+              rows.push({ left: beforeLines[i], right: null, lNum: i + 1, rNum: null, type: "del" });
+              i++;
+            }
+            matched = true;
+            break;
+          }
+          if (j + d < n && i < m && beforeLines[i] === afterLines[j + d]) {
+            for (let k = 0; k < d; k++) {
+              rows.push({ left: null, right: afterLines[j], lNum: null, rNum: j + 1, type: "add" });
+              j++;
+            }
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          if (i < m && j < n) {
+            rows.push({ left: beforeLines[i], right: afterLines[j], lNum: i + 1, rNum: j + 1, type: "mod" });
+            i++;
+            j++;
+          } else if (i < m) {
+            rows.push({ left: beforeLines[i], right: null, lNum: i + 1, rNum: null, type: "del" });
+            i++;
+          } else {
+            rows.push({ left: null, right: afterLines[j], lNum: null, rNum: j + 1, type: "add" });
+            j++;
+          }
+        }
+      }
+    }
+
+    // Compact adjacent del + add pairs into side-by-side modified rows for crisp reading
+    const paired = [];
+    for (let k = 0; k < rows.length; k++) {
+      const cur = rows[k];
+      if (cur.type === "del" && k + 1 < rows.length && rows[k + 1].type === "add") {
+        paired.push({
+          left: cur.left,
+          right: rows[k + 1].right,
+          lNum: cur.lNum,
+          rNum: rows[k + 1].rNum,
+          type: "mod"
+        });
+        k++;
+      } else {
+        paired.push(cur);
+      }
+    }
+    return paired;
+  }
+
+  function createDiffLineEl(num, text, cls) {
+    const row = document.createElement("div");
+    row.className = "diff-line" + (cls ? ` ${cls}` : "");
+
+    const numEl = document.createElement("span");
+    numEl.className = "diff-line-num";
+    numEl.textContent = num !== null ? String(num) : "";
+
+    const txtEl = document.createElement("span");
+    txtEl.className = "diff-line-text";
+    txtEl.textContent = text !== null ? (text.length > 0 ? text : " ") : " ";
+
+    row.appendChild(numEl);
+    row.appendChild(txtEl);
+    return row;
+  }
+
+  function renderSplitDiff(beforeText, afterText) {
+    const beforeLines = beforeText ? beforeText.split("\n") : [];
+    const afterLines = afterText ? afterText.split("\n") : [];
+
+    dom.beforeStat.textContent = i18n.t("preview.lines", { n: beforeLines.length });
+    dom.afterStat.textContent = i18n.t("preview.lines", { n: afterLines.length });
+
+    const diffRows = computeLineDiff(beforeLines, afterLines);
+    const leftFrag = document.createDocumentFragment();
+    const rightFrag = document.createDocumentFragment();
+
+    for (const row of diffRows) {
+      if (row.type === "eq") {
+        leftFrag.appendChild(createDiffLineEl(row.lNum, row.left, ""));
+        rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, ""));
+      } else if (row.type === "del") {
+        leftFrag.appendChild(createDiffLineEl(row.lNum, row.left, "is-del"));
+        rightFrag.appendChild(createDiffLineEl(null, null, "is-pad"));
+      } else if (row.type === "add") {
+        leftFrag.appendChild(createDiffLineEl(null, null, "is-pad"));
+        rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, "is-add"));
+      } else {
+        // Modified pair
+        leftFrag.appendChild(createDiffLineEl(row.lNum, row.left, "is-del"));
+        rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, "is-add"));
+      }
+    }
+
+    dom.diffLinesLeft.innerHTML = "";
+    dom.diffLinesRight.innerHTML = "";
+    dom.diffLinesLeft.appendChild(leftFrag);
+    dom.diffLinesRight.appendChild(rightFrag);
+    dom.diffScrollLeft.scrollTop = 0;
+    dom.diffScrollRight.scrollTop = 0;
+  }
+
+  function setupSynchronizedScroll() {
+    const sync = (source, target, name) => {
+      if (scrollSyncSource && scrollSyncSource !== name) return;
+      scrollSyncSource = name;
+
+      const maxSrc = source.scrollHeight - source.clientHeight;
+      const maxDst = target.scrollHeight - target.clientHeight;
+      if (maxSrc > 0 && maxDst > 0) {
+        const ratio = source.scrollTop / maxSrc;
+        target.scrollTop = ratio * maxDst;
+      } else {
+        target.scrollTop = source.scrollTop;
+      }
+      target.scrollLeft = source.scrollLeft;
+
+      requestAnimationFrame(() => {
+        if (scrollSyncSource === name) {
+          scrollSyncSource = null;
+        }
+      });
+    };
+
+    dom.diffScrollLeft.addEventListener("scroll", () => sync(dom.diffScrollLeft, dom.diffScrollRight, "left"), { passive: true });
+    dom.diffScrollRight.addEventListener("scroll", () => sync(dom.diffScrollRight, dom.diffScrollLeft, "right"), { passive: true });
+  }
+
+  /* ------------------------------------------------------------------------
+     REST API — Conversion (/api/convert & /api/batch)
+     ------------------------------------------------------------------------ */
+  function appendConversionOptions(formData) {
+    formData.append("output_format", state.outputFormat);
+    formData.append("clean_book_text", String(state.cleanBookText));
+    formData.append("ocr_mode", getEffectiveOcrMode());
+    formData.append("preserve_structure", String(state.preserveStructure));
+    formData.append("mlx_polish", String(state.cleanBookText && state.mlxPolish));
+  }
+
+  async function runConversion() {
+    if (state.isConverting || state.queue.length === 0) return;
+
+    state.isConverting = true;
+    const batchItems = state.queue.slice();
+    for (const item of batchItems) {
+      item.status = "converting";
+      item.error = null;
+    }
+    renderQueueList();
+    renderConvertButton();
+    renderPreview();
+
+    try {
+      if (batchItems.length === 1) {
+        const target = batchItems[0];
+        const fd = new FormData();
+        fd.append("file", target.file, target.name);
+        appendConversionOptions(fd);
+
+        const res = await fetch("/api/convert", { method: "POST", body: fd });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+        }
+        target.status = "done";
+        target.result = payload;
+        target.error = null;
+      } else {
+        const fd = new FormData();
+        for (const item of batchItems) {
+          fd.append("files", item.file, item.name);
+        }
+        appendConversionOptions(fd);
+
+        const res = await fetch("/api/batch", { method: "POST", body: fd });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+        }
+
+        const results = Array.isArray(payload.results) ? payload.results : [];
+        let okCount = 0;
+        batchItems.forEach((item, idx) => {
+          const entry = results[idx] || results.find((r) => r && r.filename === item.name);
+          if (!entry) {
+            item.status = "error";
+            item.error = "No result returned";
+          } else if (entry.error) {
+            item.status = "error";
+            item.error = String(entry.error);
+          } else {
+            item.status = "done";
+            item.result = entry;
+            item.error = null;
+            okCount += 1;
+          }
+        });
+        if (okCount > 0) {
+          showToast(i18n.t("toast.batchDone", { n: okCount }));
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const item of batchItems) {
+        if (item.status === "converting") {
+          item.status = "error";
+          item.error = msg;
+        }
+      }
+    } finally {
+      state.isConverting = false;
+      renderQueueList();
+      renderConvertButton();
+      renderPreview();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Preview Actions: Copy, Download (⌘S), Reveal in Finder
+     ------------------------------------------------------------------------ */
+  async function copyActiveOutput() {
+    const item = getSelectedItem();
+    if (!item || !item.result) return;
+    const text = item.result.after_text || "";
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      dom.copyBtnLabel.textContent = i18n.t("preview.copied");
+      showToast(i18n.t("toast.copied"));
+      clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        dom.copyBtnLabel.textContent = i18n.t("preview.copy");
+      }, 1500);
+    } catch (_) {
+      // Clipboard blocked
+    }
+  }
+
+  function downloadActiveOutput() {
+    const item = getSelectedItem();
+    if (!item || !item.result || !item.result.job_id) return;
+
+    const url = `/api/download/${encodeURIComponent(item.result.job_id)}`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = item.result.output_filename || `output.${state.outputFormat}`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  async function revealActiveOutput() {
+    const item = getSelectedItem();
+    if (!item || !item.result || !item.result.output_path) return;
+
+    try {
+      const res = await fetch("/api/reveal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: item.result.output_path })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      showToast(i18n.t("toast.revealed"));
+    } catch (_) {
+      showToast(i18n.t("toast.revealFailed"));
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Health Check & In-App Model Manager
+     ------------------------------------------------------------------------ */
+  function renderMlxStatusPill() {
+    // Check if any model is actively downloading
+    let activeDl = null;
+    for (const dl of state.activeDownloads.values()) {
+      if (dl.status === "downloading" || dl.status === "starting") {
+        activeDl = dl;
+        break;
+      }
+    }
+
+    dom.mlxStatusDot.classList.remove("is-ready", "is-downloading", "is-muted");
+
+    if (activeDl) {
+      const pct = Math.max(0, Math.min(100, Math.round((activeDl.progress || 0) * 100)));
+      dom.mlxStatusDot.classList.add("is-downloading");
+      dom.mlxStatusLabel.textContent = i18n.t("status.downloading", { pct });
+      return;
+    }
+
+    if (!state.health) {
+      dom.mlxStatusDot.classList.add("is-muted");
+      dom.mlxStatusLabel.textContent = i18n.t("status.offline");
+      return;
+    }
+
+    if (state.health.mlx_available && state.health.model_downloaded) {
+      dom.mlxStatusDot.classList.add("is-ready");
+      dom.mlxStatusLabel.textContent = i18n.t("status.mlxReady");
+    } else {
+      dom.mlxStatusDot.classList.add("is-muted");
+      dom.mlxStatusLabel.textContent = i18n.t("status.visionOnly");
+    }
+  }
+
+  function renderHardwareBar() {
+    const h = state.health;
+    if (!h) {
+      dom.hardwareInfoText.textContent = `Apple Silicon · ${i18n.t("models.visionReady")}`;
+      return;
+    }
+    const parts = [];
+    if (h.chip) parts.push(h.chip);
+    if (h.memory_gb) parts.push(i18n.t("models.unifiedMemory", { gb: h.memory_gb }));
+    if (h.vision_available !== false) {
+      parts.push(i18n.t("models.visionReady"));
+    } else {
+      parts.push(i18n.t("models.mlxUnavailable"));
+    }
+    dom.hardwareInfoText.textContent = parts.join(" · ");
+  }
+
+  async function fetchHealth() {
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.health = await res.json();
+    } catch (_) {
+      // Keep last known health or null
+    }
+    renderMlxStatusPill();
+    renderHardwareBar();
+  }
+
+  function getLocalizedModelDescription(model) {
+    const idLower = String(model.id || "").toLowerCase();
+    if (idLower.includes("glm") && idLower.includes("4bit")) return i18n.t("models.desc.glm4");
+    if (idLower.includes("glm") && idLower.includes("8bit")) return i18n.t("models.desc.glm8");
+    if (idLower.includes("paddle")) return i18n.t("models.desc.paddle");
+    return model.description || "";
+  }
+
+  function renderModelsList() {
+    if (!state.models || state.models.length === 0) {
+      dom.modelsList.innerHTML = `<div class="models-loading">${i18n.t("models.empty")}</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const model of state.models) {
+      const dl = state.activeDownloads.get(model.id);
+      const isDownloading = Boolean(
+        model.downloading || (dl && (dl.status === "downloading" || dl.status === "starting"))
+      );
+      const isDownloaded = Boolean(model.downloaded || (dl && dl.status === "completed"));
+      const isActive = Boolean(model.is_active);
+      const progress = dl && typeof dl.progress === "number"
+        ? dl.progress
+        : (typeof model.progress === "number" ? model.progress : 0);
+
+      const card = document.createElement("div");
+      card.className = "model-card" + (isActive ? " is-active" : "");
+
+      const top = document.createElement("div");
+      top.className = "model-card-top";
+
+      const meta = document.createElement("div");
+      meta.className = "model-meta";
+
+      const nameRow = document.createElement("div");
+      nameRow.className = "model-name-row";
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "model-name";
+      nameSpan.textContent = model.name || model.id;
+      nameRow.appendChild(nameSpan);
+
+      const sizeText = formatSizeMb(model.size_mb);
+      if (sizeText) {
+        const sizeTag = document.createElement("span");
+        sizeTag.className = "model-tag";
+        sizeTag.textContent = sizeText;
+        nameRow.appendChild(sizeTag);
+      }
+
+      if (model.license) {
+        const licTag = document.createElement("span");
+        licTag.className = "model-tag";
+        licTag.textContent = model.license;
+        nameRow.appendChild(licTag);
+      }
+
+      if (isActive && isDownloaded) {
+        const actTag = document.createElement("span");
+        actTag.className = "model-tag is-active-tag";
+        actTag.textContent = i18n.t("models.active");
+        nameRow.appendChild(actTag);
+      }
+
+      meta.appendChild(nameRow);
+
+      const desc = getLocalizedModelDescription(model);
+      if (desc) {
+        const descP = document.createElement("p");
+        descP.className = "model-desc";
+        descP.textContent = desc;
+        meta.appendChild(descP);
+      }
+
+      top.appendChild(meta);
+
+      // Action Button
+      const btn = document.createElement("button");
+      btn.type = "button";
+      if (isDownloading) {
+        btn.className = "model-action-btn is-secondary";
+        btn.disabled = true;
+        const sp = document.createElement("span");
+        sp.className = "mini-spinner";
+        btn.appendChild(sp);
+        const lbl = document.createElement("span");
+        lbl.textContent = `${Math.round(progress * 100)}%`;
+        btn.appendChild(lbl);
+      } else if (isDownloaded && isActive) {
+        btn.className = "model-action-btn is-selected";
+        btn.disabled = true;
+        btn.textContent = i18n.t("models.active");
+      } else if (isDownloaded) {
+        btn.className = "model-action-btn is-secondary";
+        btn.textContent = i18n.t("models.useModel");
+        btn.addEventListener("click", () => selectModel(model.id));
+      } else {
+        btn.className = "model-action-btn is-primary";
+        btn.textContent = (dl && dl.status === "error") ? i18n.t("models.retry") : i18n.t("models.download");
+        btn.addEventListener("click", () => startModelDownload(model.id, model.size_mb));
+      }
+
+      top.appendChild(btn);
+      card.appendChild(top);
+
+      // Live Progress Bar during download
+      if (isDownloading) {
+        const progWrap = document.createElement("div");
+        progWrap.className = "model-progress";
+
+        const track = document.createElement("div");
+        track.className = "progress-track";
+        const fill = document.createElement("div");
+        fill.className = "progress-fill";
+        const pct = Math.max(2, Math.min(100, Math.round(progress * 100)));
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+
+        const progMeta = document.createElement("div");
+        progMeta.className = "progress-meta";
+
+        const dlMb = dl && Number.isFinite(dl.downloaded_mb) ? Math.round(dl.downloaded_mb) : 0;
+        const totMb = dl && Number.isFinite(dl.total_mb) && dl.total_mb > 0
+          ? Math.round(dl.total_mb)
+          : Math.round(model.size_mb || 0);
+
+        const mbSpan = document.createElement("span");
+        mbSpan.textContent = totMb > 0 ? `${dlMb} / ${totMb} MB` : `${dlMb} MB`;
+
+        const pctSpan = document.createElement("span");
+        pctSpan.textContent = `${Math.round(progress * 100)}%`;
+
+        progMeta.appendChild(mbSpan);
+        progMeta.appendChild(pctSpan);
+
+        progWrap.appendChild(track);
+        progWrap.appendChild(progMeta);
+        card.appendChild(progWrap);
+      } else if (dl && dl.error) {
+        const errDiv = document.createElement("div");
+        errDiv.className = "model-error-text";
+        errDiv.textContent = dl.error;
+        card.appendChild(errDiv);
+      }
+
+      frag.appendChild(card);
+    }
+
+    dom.modelsList.innerHTML = "";
+    dom.modelsList.appendChild(frag);
+  }
+
+  async function fetchModels() {
+    try {
+      const res = await fetch("/api/models");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.models = Array.isArray(data) ? data : (Array.isArray(data.models) ? data.models : []);
+
+      // Resume polling for any model already downloading on the backend
+      for (const m of state.models) {
+        if (m.downloading && !state.activeDownloads.has(m.id)) {
+          beginDownloadPolling(m.id, m.size_mb || 0);
+        }
+      }
+
+      renderModelsList();
+      renderMlxStatusPill();
+    } catch (_) {
+      dom.modelsList.innerHTML = `<div class="models-loading">${i18n.t("models.errorLoad")}</div>`;
+    }
+  }
+
+  async function startModelDownload(modelId, sizeMb) {
+    try {
+      state.activeDownloads.set(modelId, {
+        timerId: null,
+        status: "starting",
+        progress: 0,
+        downloaded_mb: 0,
+        total_mb: sizeMb || 0,
+        error: null
+      });
+      renderModelsList();
+      renderMlxStatusPill();
+
+      const res = await fetch("/api/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_id: modelId })
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+      }
+      beginDownloadPolling(modelId, sizeMb || 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      state.activeDownloads.set(modelId, {
+        timerId: null,
+        status: "error",
+        progress: 0,
+        downloaded_mb: 0,
+        total_mb: sizeMb || 0,
+        error: msg
+      });
+      showToast(i18n.t("toast.modelError"));
+      renderModelsList();
+      renderMlxStatusPill();
+    }
+  }
+
+  function beginDownloadPolling(modelId, fallbackTotalMb) {
+    const existing = state.activeDownloads.get(modelId);
+    if (existing && existing.timerId) {
+      clearInterval(existing.timerId);
+    }
+
+    const entry = existing || {
+      timerId: null,
+      status: "downloading",
+      progress: 0,
+      downloaded_mb: 0,
+      total_mb: fallbackTotalMb,
+      error: null
+    };
+    entry.status = "downloading";
+    state.activeDownloads.set(modelId, entry);
+
+    const pollOnce = async () => {
+      try {
+        const res = await fetch(`/api/models/status/${encodeModelPath(modelId)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        const rawProg = Number(data.progress || 0);
+        // Normalize progress whether backend returns 0..1 or 0..100
+        entry.progress = rawProg > 1 ? rawProg / 100 : rawProg;
+        entry.downloaded_mb = Number(data.downloaded_mb || 0);
+        entry.total_mb = Number(data.total_mb || fallbackTotalMb || 0);
+        entry.status = data.status || "downloading";
+        entry.error = data.error || null;
+
+        if (entry.status === "completed" || entry.status === "ready" || entry.status === "downloaded") {
+          clearInterval(entry.timerId);
+          entry.timerId = null;
+          entry.status = "completed";
+          entry.progress = 1;
+          state.activeDownloads.delete(modelId);
+          showToast(i18n.t("toast.modelDownloaded"));
+          await Promise.all([fetchHealth(), fetchModels()]);
+          return;
+        }
+
+        if (entry.status === "error" || entry.status === "failed") {
+          clearInterval(entry.timerId);
+          entry.timerId = null;
+          entry.status = "error";
+          showToast(i18n.t("toast.modelError"));
+          renderMlxStatusPill();
+          if (state.modalOpen) renderModelsList();
+          return;
+        }
+
+        renderMlxStatusPill();
+        if (state.modalOpen) renderModelsList();
+      } catch (_) {
+        // Transient network hiccup; retry on next 500ms tick
+      }
+    };
+
+    entry.timerId = setInterval(pollOnce, 500);
+    pollOnce();
+  }
+
+  async function selectModel(modelId) {
+    try {
+      const res = await fetch("/api/models/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_id: modelId })
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+      }
+      showToast(i18n.t("toast.modelSelected"));
+      await Promise.all([fetchHealth(), fetchModels()]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function openModelModal() {
+    state.modalOpen = true;
+    dom.modelModal.classList.remove("is-hidden");
+    dom.modelsList.innerHTML = `<div class="models-loading">${i18n.t("models.loading")}</div>`;
+    fetchHealth();
+    fetchModels();
+  }
+
+  function closeModelModal() {
+    state.modalOpen = false;
+    dom.modelModal.classList.add("is-hidden");
+  }
+
+  /* ------------------------------------------------------------------------
+     Full-Window Drag & Drop
+     ------------------------------------------------------------------------ */
+  function setupDragAndDrop() {
+    const hasFiles = (e) => {
+      if (!e.dataTransfer) return false;
+      const types = Array.from(e.dataTransfer.types || []);
+      return types.includes("Files");
+    };
+
+    window.addEventListener("dragenter", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      dom.dragOverlay.classList.remove("is-hidden");
+      dom.emptyDropzone.classList.add("is-dragover");
+    });
+
+    window.addEventListener("dragover", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+
+    window.addEventListener("dragleave", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dom.dragOverlay.classList.add("is-hidden");
+        dom.emptyDropzone.classList.remove("is-dragover");
+      }
+    });
+
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dom.dragOverlay.classList.add("is-hidden");
+      dom.emptyDropzone.classList.remove("is-dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        enqueueFiles(e.dataTransfer.files);
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Native WKWebView Bridge (window.TextuAI)
+     ------------------------------------------------------------------------ */
+  function triggerOpenDialog() {
+    dom.fileInput.value = "";
+    dom.fileInput.click();
+  }
+
+  function base64ToUint8Array(base64) {
+    const clean = base64.includes(",") ? base64.split(",").pop() : base64;
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function addFilesFromPaths(items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const files = [];
+
+    for (const entry of items) {
+      if (entry instanceof File) {
+        files.push(entry);
+      } else if (entry && typeof entry === "object" && entry.name && (entry.base64 || entry.data)) {
+        try {
+          const bytes = base64ToUint8Array(entry.base64 || entry.data);
+          files.push(new File([bytes], entry.name, { type: entry.mimeType || entry.type || "application/octet-stream" }));
+        } catch (_) {
+          // Ignore malformed payload
+        }
+      } else if (typeof entry === "string" && entry.trim()) {
+        // Optional path-based bridge if backend provides /api/read-local
+        try {
+          const res = await fetch("/api/read-local", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: entry })
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            const name = entry.split("/").pop() || "document";
+            files.push(new File([blob], name, { type: blob.type || "application/octet-stream" }));
+          }
+        } catch (_) {
+          // Ignore if endpoint is not enabled
+        }
+      }
+    }
+
+    if (files.length > 0) {
+      enqueueFiles(files);
+    }
+  }
+
+  function setNativeMode(enabled) {
+    window.TEXTUAI_NATIVE = Boolean(enabled);
+    document.body.classList.toggle("is-native", Boolean(enabled));
+  }
+
+  window.TextuAI = {
+    addFilesFromPaths,
+    triggerOpenDialog,
+    setNativeMode,
+    openModelManager: openModelModal
+  };
+
+  /* ------------------------------------------------------------------------
+     Keyboard Shortcuts (⌘O, ⌘Enter, ⌘S, Escape)
+     ------------------------------------------------------------------------ */
+  function setupKeyboardShortcuts() {
+    window.addEventListener("keydown", (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (e.key === "Escape" && state.modalOpen) {
+        e.preventDefault();
+        closeModelModal();
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        triggerOpenDialog();
+        return;
+      }
+
+      if (mod && e.key === "Enter") {
+        if (state.queue.length > 0 && !state.isConverting && !state.modalOpen) {
+          e.preventDefault();
+          runConversion();
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === "s") {
+        const item = getSelectedItem();
+        if (item && item.status === "done" && item.result && item.result.job_id) {
+          e.preventDefault();
+          downloadActiveOutput();
+        }
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Event Wiring & Boot
+     ------------------------------------------------------------------------ */
+  function bindEvents() {
+    // Language switch
+    dom.langBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lang = btn.getAttribute("data-lang-btn");
+        if (lang) i18n.setLang(lang);
+      });
+    });
+
+    i18n.onChange(() => {
+      syncLangButtons();
+      renderMlxStatusPill();
+      renderHardwareBar();
+      if (state.queue.length > 0) {
+        renderQueueList();
+        renderConvertButton();
+        renderPreview();
+      }
+      if (state.modalOpen) {
+        renderModelsList();
+      }
+    });
+
+    // Theme toggle
+    dom.themeToggleBtn.addEventListener("click", () => {
+      setTheme(state.theme === "dark" ? "light" : "dark");
+    });
+
+    // MLX Status -> Model Manager modal
+    dom.mlxStatusBtn.addEventListener("click", openModelModal);
+    dom.closeModalBtn.addEventListener("click", closeModelModal);
+    dom.modelModal.addEventListener("click", (e) => {
+      if (e.target === dom.modelModal) closeModelModal();
+    });
+
+    // Empty stage dropzone click & Choose Files
+    dom.emptyChooseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerOpenDialog();
+    });
+    dom.emptyDropzone.addEventListener("click", triggerOpenDialog);
+    dom.emptyDropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        triggerOpenDialog();
+      }
+    });
+
+    // Hidden file input
+    dom.fileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        enqueueFiles(e.target.files);
+      }
+    });
+
+    // Queue actions
+    dom.addMoreBtn.addEventListener("click", triggerOpenDialog);
+    dom.clearQueueBtn.addEventListener("click", clearQueue);
+
+    // Output Format pills
+    dom.formatBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fmt = btn.getAttribute("data-format");
+        if (!fmt) return;
+        state.outputFormat = fmt;
+        try {
+          localStorage.setItem(FORMAT_STORAGE_KEY, fmt);
+        } catch (_) {
+          // Ignore
+        }
+        renderFormatPills();
+        renderPreview();
+      });
+    });
+
+    // 3 Clean Toggles + Sub-controls
+    dom.toggleCleanBook.addEventListener("change", () => {
+      state.cleanBookText = dom.toggleCleanBook.checked;
+      renderToggleSubControls();
+    });
+
+    dom.toggleMlxPolish.addEventListener("change", () => {
+      state.mlxPolish = dom.toggleMlxPolish.checked;
+    });
+
+    dom.toggleOcr.addEventListener("change", () => {
+      state.ocrEnabled = dom.toggleOcr.checked;
+      renderToggleSubControls();
+    });
+
+    dom.ocrEngineBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const eng = btn.getAttribute("data-ocr-engine");
+        if (eng === "mlx" || eng === "vision") {
+          state.ocrEngine = eng;
+          renderToggleSubControls();
+        }
+      });
+    });
+
+    dom.toggleStructure.addEventListener("change", () => {
+      state.preserveStructure = dom.toggleStructure.checked;
+    });
+
+    // Convert button
+    dom.convertBtn.addEventListener("click", runConversion);
+
+    // Preview view mode toggle
+    dom.viewModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-view-mode");
+        if (mode === "split" || mode === "after" || mode === "before") {
+          state.viewMode = mode;
+          renderPreview();
+        }
+      });
+    });
+
+    // Preview action buttons
+    dom.copyBtn.addEventListener("click", copyActiveOutput);
+    dom.downloadBtn.addEventListener("click", downloadActiveOutput);
+    dom.revealBtn.addEventListener("click", revealActiveOutput);
+  }
+
+  function init() {
+    applyNativeShellClass();
+    loadInitialTheme();
+    loadInitialFormat();
+    i18n.applyDomTranslations(document);
+    syncLangButtons();
+    renderToggleSubControls();
+    bindEvents();
+    setupDragAndDrop();
+    setupSynchronizedScroll();
+    setupKeyboardShortcuts();
+    fetchHealth();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

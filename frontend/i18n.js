@@ -1,0 +1,298 @@
+/* ==========================================================================
+   TextuAI — Instant Bilingual i18n (English & Natural Albanian ë/ç)
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "textuai.lang";
+
+  const DICTIONARY = {
+    en: {
+      "theme.toggle": "Switch between Dark and Light mode",
+      "status.mlxReady": "MLX Ready",
+      "status.visionOnly": "Vision Only",
+      "status.downloading": "Downloading {pct}%",
+      "status.offline": "Connecting…",
+
+      "empty.title": "Drop books, PDFs, scripts, or scans",
+      "empty.subtitle": "Clean book text, run local Apple Silicon OCR, and convert between studio formats.",
+      "empty.chooseFiles": "Choose Files",
+
+      "drag.overlay": "Drop files to add to queue",
+
+      "queue.title": "Files",
+      "queue.add": "Add",
+      "queue.addTooltip": "Add files (⌘O)",
+      "queue.clear": "Clear",
+      "queue.remove": "Remove file",
+      "queue.status.queued": "Queued",
+      "queue.status.converting": "Converting…",
+      "queue.status.done": "Done",
+      "queue.status.error": "Error",
+
+      "controls.outputFormat": "Output Format",
+      "controls.cleanBook": "Clean Book Text",
+      "controls.cleanBookHint": "Headers, page numbers & hyphens",
+      "controls.pass2Polish": "Pass 2 Polish (MLX)",
+      "controls.aiOcr": "AI OCR (MLX)",
+      "controls.aiOcrHint": "Scans, images & hybrid PDFs",
+      "controls.deepAi": "Deep AI (MLX)",
+      "controls.instantVision": "Instant (Vision)",
+      "controls.preserveStructure": "Preserve Structure",
+      "controls.preserveStructureHint": "Headings, screenplay cues & lists",
+      "controls.convert": "Convert",
+      "controls.convertBatch": "Convert ({n} files)",
+      "controls.converting": "Converting…",
+
+      "preview.splitDiff": "Split Diff",
+      "preview.after": "After",
+      "preview.before": "Before",
+      "preview.copy": "Copy",
+      "preview.copied": "Copied",
+      "preview.copyTooltip": "Copy converted text",
+      "preview.download": "Download",
+      "preview.downloadTooltip": "Download output (⌘S)",
+      "preview.reveal": "Reveal in Finder",
+      "preview.revealTooltip": "Show converted file in Finder",
+      "preview.pendingPrompt": "Press Convert or ⌘↵ to process",
+      "preview.processing": "Processing document…",
+      "preview.errorTitle": "Conversion failed",
+      "preview.lines": "{n} lines",
+      "preview.lang.sq": "SQ",
+      "preview.lang.en": "EN",
+      "preview.lang.bilingual": "SQ + EN",
+
+      "stats.headers.one": "Removed {n} running header",
+      "stats.headers.other": "Removed {n} running headers",
+      "stats.footers.one": "{n} footer",
+      "stats.footers.other": "{n} footers",
+      "stats.pageNumbers.one": "{n} page number",
+      "stats.pageNumbers.other": "{n} page numbers",
+      "stats.hyphens.one": "{n} hyphen split",
+      "stats.hyphens.other": "{n} hyphen splits",
+      "stats.paragraphs.one": "{n} paragraph repaired",
+      "stats.paragraphs.other": "{n} paragraphs repaired",
+      "stats.ocrPages.one": "{n} OCR page",
+      "stats.ocrPages.other": "{n} OCR pages",
+      "stats.ocrImages.one": "{n} embedded image",
+      "stats.ocrImages.other": "{n} embedded images",
+      "stats.mlxPolished": "Pass 2 Polished",
+
+      "models.title": "Local AI Models (MLX)",
+      "models.subtitle": "On-device vision-language OCR for scanned books & PDFs",
+      "models.loading": "Loading local models…",
+      "models.empty": "No MLX models configured.",
+      "models.errorLoad": "Could not reach local backend.",
+      "models.download": "Download",
+      "models.downloading": "Downloading…",
+      "models.useModel": "Use Model",
+      "models.active": "Active",
+      "models.retry": "Retry",
+      "models.unifiedMemory": "{gb} GB Unified Memory",
+      "models.visionReady": "Apple Vision Ready",
+      "models.mlxUnavailable": "Vision Fallback Mode",
+      "models.footnote": "100% local on Apple Silicon. Models are stored privately on your Mac.",
+      "models.desc.glm4": "Fast 0.9B vision-language OCR tuned for books, multi-column layouts, and Albanian/English diacritics.",
+      "models.desc.glm8": "Higher-precision 8-bit quantization for dense typography, footnotes, and archival scans.",
+      "models.desc.paddle": "Alternative 0.9B document OCR engine optimized for complex tables and mixed script pages.",
+
+      "toast.copied": "Copied to clipboard",
+      "toast.revealed": "Revealed in Finder",
+      "toast.revealFailed": "Could not open Finder",
+      "toast.modelSelected": "Active MLX model updated",
+      "toast.modelDownloaded": "Model ready for local OCR",
+      "toast.modelError": "Model download failed",
+      "toast.batchDone": "Converted {n} files",
+      "toast.unsupported": "Some files were skipped (unsupported format)"
+    },
+
+    sq: {
+      "theme.toggle": "Ndrysho midis pamjes së Errët dhe të Çelët",
+      "status.mlxReady": "MLX Gati",
+      "status.visionOnly": "Vetëm Vision",
+      "status.downloading": "Duke shkarkuar {pct}%",
+      "status.offline": "Duke u lidhur…",
+
+      "empty.title": "Lësho libra, PDF, skenarë ose skanime",
+      "empty.subtitle": "Pastro tekstin e librave, kryej OCR lokal në Apple Silicon dhe konverto midis formateve.",
+      "empty.chooseFiles": "Zgjidh Skedarë",
+
+      "drag.overlay": "Lësho skedarët për t'i shtuar në radhë",
+
+      "queue.title": "Skedarët",
+      "queue.add": "Shto",
+      "queue.addTooltip": "Shto skedarë (⌘O)",
+      "queue.clear": "Pastro",
+      "queue.remove": "Hiq skedarin",
+      "queue.status.queued": "Në radhë",
+      "queue.status.converting": "Duke konvertuar…",
+      "queue.status.done": "Gati",
+      "queue.status.error": "Gabim",
+
+      "controls.outputFormat": "Formati i Daljes",
+      "controls.cleanBook": "Pastro Tekstin e Librit",
+      "controls.cleanBookHint": "Tituj faqesh, numra dhe ndarje me vizë",
+      "controls.pass2Polish": "Lëmim Pass 2 (MLX)",
+      "controls.aiOcr": "AI OCR (MLX)",
+      "controls.aiOcrHint": "Skanime, imazhe dhe PDF hibride",
+      "controls.deepAi": "AI i Thellë (MLX)",
+      "controls.instantVision": "I Menjëhershëm (Vision)",
+      "controls.preserveStructure": "Ruaj Strukturën",
+      "controls.preserveStructureHint": "Titujt, skenarët dhe listat",
+      "controls.convert": "Konverto",
+      "controls.convertBatch": "Konverto ({n} skedarë)",
+      "controls.converting": "Duke konvertuar…",
+
+      "preview.splitDiff": "Krahasim",
+      "preview.after": "Pas",
+      "preview.before": "Para",
+      "preview.copy": "Kopjo",
+      "preview.copied": "U kopjua",
+      "preview.copyTooltip": "Kopjo tekstin e konvertuar",
+      "preview.download": "Shkarko",
+      "preview.downloadTooltip": "Shkarko skedarin (⌘S)",
+      "preview.reveal": "Shfaq në Finder",
+      "preview.revealTooltip": "Hap skedarin e konvertuar në Finder",
+      "preview.pendingPrompt": "Shtyp Konverto ose ⌘↵ për të përpunuar",
+      "preview.processing": "Duke përpunuar dokumentin…",
+      "preview.errorTitle": "Konvertimi dështoi",
+      "preview.lines": "{n} rreshta",
+      "preview.lang.sq": "SQ",
+      "preview.lang.en": "EN",
+      "preview.lang.bilingual": "SQ + EN",
+
+      "stats.headers.one": "U hoq {n} titull faqeje",
+      "stats.headers.other": "U hoqën {n} tituj faqesh",
+      "stats.footers.one": "{n} fundfaqe",
+      "stats.footers.other": "{n} fundfaqe",
+      "stats.pageNumbers.one": "{n} numër faqeje",
+      "stats.pageNumbers.other": "{n} numra faqesh",
+      "stats.hyphens.one": "{n} ndarje me vizë",
+      "stats.hyphens.other": "{n} ndarje me vizë",
+      "stats.paragraphs.one": "{n} paragraf i rregulluar",
+      "stats.paragraphs.other": "{n} paragrafë të rregulluar",
+      "stats.ocrPages.one": "{n} faqe me OCR",
+      "stats.ocrPages.other": "{n} faqe me OCR",
+      "stats.ocrImages.one": "{n} imazh i integruar",
+      "stats.ocrImages.other": "{n} imazhe të integruara",
+      "stats.mlxPolished": "Lëmuar me Pass 2",
+
+      "models.title": "Modelet Lokale AI (MLX)",
+      "models.subtitle": "OCR lokal me vizion për libra të skanuar dhe PDF",
+      "models.loading": "Duke ngarkuar modelet lokale…",
+      "models.empty": "Nuk u gjet asnjë model MLX.",
+      "models.errorLoad": "Nuk mund të lidhet me serverin lokal.",
+      "models.download": "Shkarko",
+      "models.downloading": "Duke shkarkuar…",
+      "models.useModel": "Përdor Modelin",
+      "models.active": "Aktiv",
+      "models.retry": "Provo sërish",
+      "models.unifiedMemory": "{gb} GB Memorie e Unifikuar",
+      "models.visionReady": "Apple Vision Gati",
+      "models.mlxUnavailable": "Modaliteti Vision",
+      "models.footnote": "100% lokal në Apple Silicon. Modelet ruhen privatisht në Mac-un tënd.",
+      "models.desc.glm4": "Model i shpejtë 0.9B OCR për libra, faqe me kolona dhe ruan saktë shkronjat ë/ç.",
+      "models.desc.glm8": "Saktësi më e lartë 8-bit për tipografi të dendur, shënime dhe skanime arkivore.",
+      "models.desc.paddle": "Motor alternativ 0.9B OCR i optimizuar për tabela komplekse dhe dokumente të përziera.",
+
+      "toast.copied": "U kopjua në kujtesë",
+      "toast.revealed": "U hap në Finder",
+      "toast.revealFailed": "Nuk mund të hapet Finder",
+      "toast.modelSelected": "Modeli aktiv MLX u ndryshua",
+      "toast.modelDownloaded": "Modeli është gati për OCR lokal",
+      "toast.modelError": "Shkarkimi i modelit dështoi",
+      "toast.batchDone": "U konvertuan {n} skedarë",
+      "toast.unsupported": "Disa skedarë u anashkaluan (format i pambështetur)"
+    }
+  };
+
+  let currentLang = "en";
+  const listeners = new Set();
+
+  function loadInitialLang() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === "sq" || saved === "en") {
+        return saved;
+      }
+    } catch (_) {
+      // Ignore storage access errors in private contexts
+    }
+    const nav = (navigator.language || "en").toLowerCase();
+    return nav.startsWith("sq") ? "sq" : "en";
+  }
+
+  function t(key, vars) {
+    const table = DICTIONARY[currentLang] || DICTIONARY.en;
+    let template = Object.prototype.hasOwnProperty.call(table, key)
+      ? table[key]
+      : (DICTIONARY.en[key] || key);
+    if (vars && typeof vars === "object") {
+      Object.keys(vars).forEach((k) => {
+        template = template.replaceAll(`{${k}}`, String(vars[k]));
+      });
+    }
+    return template;
+  }
+
+  function tPlural(baseKey, count) {
+    const key = count === 1 ? `${baseKey}.one` : `${baseKey}.other`;
+    return t(key, { n: count });
+  }
+
+  function applyDomTranslations(root) {
+    const scope = root || document;
+    scope.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (key) {
+        el.textContent = t(key);
+      }
+    });
+    scope.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const key = el.getAttribute("data-i18n-title");
+      if (key) {
+        el.setAttribute("title", t(key));
+      }
+    });
+    document.documentElement.lang = currentLang;
+  }
+
+  function setLang(lang) {
+    const next = lang === "sq" ? "sq" : "en";
+    currentLang = next;
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch (_) {
+      // Ignore storage errors
+    }
+    applyDomTranslations(document);
+    listeners.forEach((fn) => {
+      try {
+        fn(next);
+      } catch (_) {
+        // Isolate subscriber errors
+      }
+    });
+  }
+
+  function getLang() {
+    return currentLang;
+  }
+
+  function onChange(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  currentLang = loadInitialLang();
+
+  window.TextuI18n = {
+    t,
+    tPlural,
+    setLang,
+    getLang,
+    applyDomTranslations,
+    onChange
+  };
+})();

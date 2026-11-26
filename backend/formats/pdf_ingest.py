@@ -1,0 +1,380 @@
+"""Smart PDF ingestion with page-level routing for digital, scanned, and hybrid pages.
+
+Uses `pymupdf` (PyMuPDF) to extract digital text blocks with spatial metadata,
+routes full-page scans at 220 DPI through an optional OCR callback, and extracts
+embedded raster images (>= 120x60 px) on hybrid pages in vertical reading order.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+from PIL import Image
+
+from backend.ir import DocumentIR, DocumentMetadata, TextBlock, normalize_text
+
+# Thresholds for smart page routing
+SCANNED_TEXT_THRESHOLD = 40
+SCANNED_RENDER_DPI = 220
+EMBEDDED_MIN_WIDTH = 120
+EMBEDDED_MIN_HEIGHT = 60
+
+# Margin bands matching the spatial book cleaner so headers/footers never merge into body
+TOP_MARGIN_RATIO = 0.11
+BOTTOM_MARGIN_RATIO = 0.89
+
+_MULTI_SPACE_RE = re.compile(r"[ \t]+")
+_BLANK_LINE_SPLIT_RE = re.compile(r"\n\s*\n")
+
+
+def _clean_pdf_line(text: str) -> str:
+    """Normalize a single extracted PDF line.
+
+    Maps subsetted-font NBSP (U+00A0) back to ASCII space and soft hyphen (U+00AD)
+    back to ASCII hyphen-minus so hyphenated line endings and inline compounds
+    remain intact while preserving Albanian diacritics (ë, ç, Ë, Ç).
+    """
+    cleaned = normalize_text(text)
+    cleaned = cleaned.replace("\xa0", " ").replace("\xad", "-")
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned)
+    return cleaned.strip()
+
+
+def _is_in_margin_band(bbox: tuple[float, float, float, float], page_height: float) -> bool:
+    """Return True if a block sits strictly inside the top or bottom margin band."""
+    if page_height <= 0:
+        return False
+    _, y0, _, y1 = bbox
+    return y1 <= page_height * TOP_MARGIN_RATIO or y0 >= page_height * BOTTOM_MARGIN_RATIO
+
+
+def _extract_digital_blocks(page: pymupdf.Page, page_num: int) -> list[TextBlock]:
+    """Extract spatial text blocks from a PDF page via `get_text('dict', sort=True)`."""
+    page_width = float(page.rect.width)
+    page_height = float(page.rect.height)
+    page_dict: dict[str, Any] = page.get_text("dict", sort=True)
+
+    raw_blocks: list[TextBlock] = []
+    for blk in page_dict.get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+
+        lines_text: list[str] = []
+        size_weights: Counter[float] = Counter()
+        bold_chars = 0
+        total_chars = 0
+
+        for line in blk.get("lines", []):
+            spans = line.get("spans", [])
+            line_parts: list[str] = []
+            for span in spans:
+                span_txt = span.get("text", "")
+                if not span_txt:
+                    continue
+                line_parts.append(span_txt)
+
+                non_ws = len(span_txt.strip())
+                if non_ws > 0:
+                    rounded_size = round(float(span.get("size", 11.0)) * 2.0) / 2.0
+                    size_weights[rounded_size] += non_ws
+                    total_chars += non_ws
+                    flags = int(span.get("flags", 0))
+                    font_name = str(span.get("font", "")).lower()
+                    if (flags & 16) or ("bold" in font_name) or ("black" in font_name):
+                        bold_chars += non_ws
+
+            cleaned_line = _clean_pdf_line("".join(line_parts))
+            if cleaned_line:
+                lines_text.append(cleaned_line)
+
+        if not lines_text:
+            continue
+
+        bbox_raw = blk.get("bbox", (0.0, 0.0, 0.0, 0.0))
+        bbox = (
+            float(bbox_raw[0]),
+            float(bbox_raw[1]),
+            float(bbox_raw[2]),
+            float(bbox_raw[3]),
+        )
+        dominant_size = size_weights.most_common(1)[0][0] if size_weights else 11.0
+        is_bold = total_chars > 0 and (bold_chars / total_chars) >= 0.5
+
+        raw_blocks.append(
+            TextBlock(
+                kind="paragraph",
+                text="\n".join(lines_text),
+                page=page_num,
+                bbox=bbox,
+                page_width=page_width,
+                page_height=page_height,
+                font_size=dominant_size,
+                is_bold=is_bold,
+                is_ocr=False,
+            )
+        )
+
+    return _merge_adjacent_body_lines(raw_blocks, page_height)
+
+
+def _merge_adjacent_body_lines(blocks: list[TextBlock], page_height: float) -> list[TextBlock]:
+    """Merge consecutive single-style body lines emitted as separate PDF blocks into paragraphs.
+
+    Never merges blocks located in the top or bottom margin bands so repeating headers,
+    footers, and page numbers remain isolated for Pass 1 spatial cleaning.
+    """
+    if len(blocks) <= 1:
+        return blocks
+
+    merged: list[TextBlock] = [blocks[0]]
+    for nxt in blocks[1:]:
+        prev = merged[-1]
+        if prev.bbox is None or nxt.bbox is None:
+            merged.append(nxt)
+            continue
+
+        if _is_in_margin_band(prev.bbox, page_height) or _is_in_margin_band(nxt.bbox, page_height):
+            merged.append(nxt)
+            continue
+
+        prev_fs = prev.font_size or 11.0
+        nxt_fs = nxt.font_size or 11.0
+        same_style = abs(prev_fs - nxt_fs) <= 0.5 and prev.is_bold == nxt.is_bold
+
+        px0, py0, px1, py1 = prev.bbox
+        nx0, ny0, nx1, ny1 = nxt.bbox
+        vertical_gap = ny0 - py1
+        horizontal_align = abs(nx0 - px0) <= max(24.0, prev_fs * 2.5)
+
+        if same_style and horizontal_align and (-2.0 <= vertical_gap <= prev_fs * 0.95):
+            prev.text = normalize_text(f"{prev.text}\n{nxt.text}")
+            prev.bbox = (min(px0, nx0), min(py0, ny0), max(px1, nx1), max(py1, ny1))
+        else:
+            merged.append(nxt)
+
+    return merged
+
+
+def _page_has_rendered_ink(page: pymupdf.Page) -> bool:
+    """Detect non-empty vector/raster ink on a page that lacks digital text."""
+    if page.get_images(full=True):
+        return True
+    if page.get_drawings():
+        return True
+    pix = page.get_pixmap(dpi=72, alpha=False)
+    samples = pix.samples
+    # Fast check: any pixel significantly darker than pure white (255)
+    return any(b < 245 for b in samples[::12])
+
+
+def _image_bytes_to_png(raw_bytes: bytes, ext: str) -> bytes:
+    """Ensure extracted PDF embedded image bytes are clean RGB PNG bytes for OCR."""
+    if ext.lower() == "png":
+        return raw_bytes
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="PNG")
+        return buf.getvalue()
+
+
+def _ocr_text_to_blocks(
+    ocr_text: str,
+    *,
+    page_num: int,
+    page_width: float,
+    page_height: float,
+    bbox: tuple[float, float, float, float] | None = None,
+) -> list[TextBlock]:
+    """Convert raw OCR text output into normalized `TextBlock` instances."""
+    cleaned = normalize_text(ocr_text).strip()
+    if not cleaned:
+        return []
+    chunks = [c.strip() for c in _BLANK_LINE_SPLIT_RE.split(cleaned) if c.strip()]
+    return [
+        TextBlock(
+            kind="paragraph",
+            text=chunk,
+            page=page_num,
+            bbox=bbox,
+            page_width=page_width,
+            page_height=page_height,
+            is_ocr=True,
+        )
+        for chunk in chunks
+    ]
+
+
+def _estimate_body_font_size(blocks: list[TextBlock]) -> float:
+    """Estimate the dominant body font size across non-margin digital text blocks."""
+    weights: Counter[float] = Counter()
+    fallback_weights: Counter[float] = Counter()
+
+    for blk in blocks:
+        if blk.is_ocr or blk.font_size is None or not blk.text.strip():
+            continue
+        char_count = len(blk.text.strip())
+        rounded = round(blk.font_size * 2.0) / 2.0
+        fallback_weights[rounded] += char_count
+        if blk.bbox is not None and blk.page_height and _is_in_margin_band(blk.bbox, blk.page_height):
+            continue
+        weights[rounded] += char_count
+
+    chosen = weights if weights else fallback_weights
+    if not chosen:
+        return 11.0
+    return chosen.most_common(1)[0][0]
+
+
+def _classify_headings(blocks: list[TextBlock]) -> None:
+    """Promote larger/bold non-margin digital blocks to semantic heading levels 1 or 2."""
+    body_size = _estimate_body_font_size(blocks)
+
+    for blk in blocks:
+        if blk.is_ocr or blk.kind != "paragraph" or blk.font_size is None:
+            continue
+        if blk.bbox is not None and blk.page_height and _is_in_margin_band(blk.bbox, blk.page_height):
+            continue
+
+        txt = blk.text.strip()
+        if not txt or len(txt) > 180 or txt.count("\n") > 2:
+            continue
+
+        ratio = blk.font_size / body_size if body_size > 0 else 1.0
+        if ratio >= 1.45 or (ratio >= 1.30 and blk.is_bold):
+            blk.kind = "heading"
+            blk.level = 1
+        elif (ratio >= 1.15 and blk.is_bold) or ratio >= 1.25:
+            blk.kind = "heading"
+            blk.level = 2
+
+
+def parse_pdf(
+    path: Path,
+    ocr_callback: Callable[[bytes], str] | None = None,
+    ocr_enabled: bool = True,
+) -> DocumentIR:
+    """Parse a PDF file into `DocumentIR` using smart digital/scanned/hybrid page routing."""
+    pdf_path = Path(path)
+    if not pdf_path.exists():
+        raise FileNotFoundError(pdf_path)
+
+    ir = DocumentIR(
+        metadata=DocumentMetadata(
+            source_format="pdf",
+            source_filename=pdf_path.name,
+        )
+    )
+
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        meta = doc.metadata or {}
+        ir.metadata.title = normalize_text(str(meta.get("title") or "")).strip()
+        ir.metadata.author = normalize_text(str(meta.get("author") or "")).strip()
+        ir.metadata.page_count = len(doc)
+
+        all_blocks: list[TextBlock] = []
+
+        for page_idx, page in enumerate(doc):
+            page_num = page_idx + 1
+            page_width = float(page.rect.width)
+            page_height = float(page.rect.height)
+
+            digital_blocks = _extract_digital_blocks(page, page_num)
+            digital_char_count = sum(len(b.text.strip()) for b in digital_blocks)
+
+            # Route 1: Full-page scan (minimal or zero digital text + images/ink present)
+            if digital_char_count < SCANNED_TEXT_THRESHOLD and _page_has_rendered_ink(page):
+                if ocr_enabled and ocr_callback is not None:
+                    pix = page.get_pixmap(dpi=SCANNED_RENDER_DPI, alpha=False)
+                    png_bytes = pix.tobytes("png")
+                    ocr_text = ocr_callback(png_bytes)
+                    ir.clean_stats.ocr_pages += 1
+                    ocr_blocks = _ocr_text_to_blocks(
+                        ocr_text,
+                        page_num=page_num,
+                        page_width=page_width,
+                        page_height=page_height,
+                    )
+                    all_blocks.extend(ocr_blocks)
+                else:
+                    all_blocks.extend(digital_blocks)
+                continue
+
+            # Route 2 & 3: Digital page or Hybrid page (digital text + large embedded raster images)
+            page_items: list[tuple[float, float, int, TextBlock]] = []
+            order_idx = 0
+            for blk in digital_blocks:
+                y0 = blk.bbox[1] if blk.bbox else 0.0
+                x0 = blk.bbox[0] if blk.bbox else 0.0
+                page_items.append((y0, x0, order_idx, blk))
+                order_idx += 1
+
+            if ocr_enabled and ocr_callback is not None:
+                seen_xrefs: set[int] = set()
+                for img_tuple in page.get_images(full=True):
+                    xref = int(img_tuple[0])
+                    if xref in seen_xrefs:
+                        continue
+                    seen_xrefs.add(xref)
+
+                    img_info = doc.extract_image(xref)
+                    if not img_info:
+                        continue
+                    width = int(img_info.get("width", 0))
+                    height = int(img_info.get("height", 0))
+                    if width < EMBEDDED_MIN_WIDTH or height < EMBEDDED_MIN_HEIGHT:
+                        continue
+
+                    raw_img_bytes = img_info.get("image")
+                    if not raw_img_bytes:
+                        continue
+                    img_ext = str(img_info.get("ext", "png"))
+                    png_bytes = _image_bytes_to_png(raw_img_bytes, img_ext)
+
+                    rects = page.get_image_rects(xref)
+                    if rects:
+                        rect = min(rects, key=lambda r: (r.y0, r.x0))
+                        img_bbox: tuple[float, float, float, float] | None = (
+                            float(rect.x0),
+                            float(rect.y0),
+                            float(rect.x1),
+                            float(rect.y1),
+                        )
+                        sort_y0 = float(rect.y0)
+                        sort_x0 = float(rect.x0)
+                    else:
+                        img_bbox = None
+                        sort_y0 = page_height
+                        sort_x0 = 0.0
+
+                    ocr_text = ocr_callback(png_bytes)
+                    ir.clean_stats.ocr_embedded_images += 1
+                    embedded_blocks = _ocr_text_to_blocks(
+                        ocr_text,
+                        page_num=page_num,
+                        page_width=page_width,
+                        page_height=page_height,
+                        bbox=img_bbox,
+                    )
+                    for eblk in embedded_blocks:
+                        page_items.append((sort_y0, sort_x0, order_idx, eblk))
+                        order_idx += 1
+
+            page_items.sort(key=lambda item: (item[0], item[1], item[2]))
+            all_blocks.extend(item[3] for item in page_items)
+
+        _classify_headings(all_blocks)
+        ir.blocks = all_blocks
+    finally:
+        doc.close()
+
+    ir.refresh_language()
+    ir.snapshot_raw()
+    return ir

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content>
+    <Paragraph Type="Scene Heading">
+      <Text>INT. KAFENEJA E VJETËR, TIRANË - MËNGJES</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>Drita e mëngjesit bie mbi tryezën e drurit. Çaji avullon ngadalë pranë një dorëshkrimi të hapur.</Text>
+    </Paragraph>
+    <Paragraph Type="Character">
+      <Text>ARBENI</Text>
+    </Paragraph>
+    <Paragraph Type="Parenthetical">
+      <Text>(duke buzëqeshur qetësisht)</Text>
+    </Paragraph>
+    <Paragraph Type="Dialogue">
+      <Text>Është gati çdo faqe. Edhe shënimet në anglisht janë kontrolluar me kujdes.</Text>
+    </Paragraph>
+    <Paragraph Type="Character">
+      <Text>ELENA</Text>
+    </Paragraph>
+    <Paragraph Type="Dialogue">
+      <Text>Perfect. Every single character — including ë and ç — came through untouched.</Text>
+    </Paragraph>
+    <Paragraph Type="Transition">
+      <Text>CUT TO:</Text>
+    </Paragraph>
+  </Content>
+  <TitlePage>
+    <Content>
+      <Paragraph Type="Title"><Text>KAFENEJA E MËNGJESIT</Text></Paragraph>
+      <Paragraph Type="Author"><Text>Florent Test</Text></Paragraph>
+    </Content>
+  </TitlePage>
+</FinalDraft>

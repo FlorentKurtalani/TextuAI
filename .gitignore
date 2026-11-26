@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+build/
+dist/
+native/bin/
+*.icns
+*.iconset/
+tmp_outputs/
+TextuAI.app
+Open TextuAI.command

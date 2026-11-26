@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <title>TextuAI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Bar (52px ultra-minimal studio header) -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <div class="brand" aria-label="TextuAI">
+          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" stroke="currentColor" stroke-width="1.6" />
+            <path d="M7.5 8.5H16.5M12 8.5V16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            <circle cx="16.2" cy="15.8" r="1.1" fill="currentColor" />
+          </svg>
+          <span class="brand-name">TextuAI</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Instant EN / SQ Language Pill -->
+        <div class="seg-pill lang-pill" role="group" aria-label="Language">
+          <button type="button" class="seg-btn is-active" data-lang-btn="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang-btn="sq" aria-pressed="false">SQ</button>
+        </div>
+
+        <!-- Dark / Light Theme Pill -->
+        <button type="button" class="hairline-pill icon-pill" id="themeToggleBtn" aria-label="Toggle theme" data-i18n-title="theme.toggle">
+          <svg class="icon-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z" />
+          </svg>
+          <svg class="icon-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        </button>
+
+        <!-- MLX Status Pill (Opens Model Manager) -->
+        <button type="button" class="hairline-pill status-pill" id="mlxStatusBtn" aria-haspopup="dialog">
+          <span class="status-dot is-muted" id="mlxStatusDot" aria-hidden="true"></span>
+          <span class="status-pill-label" id="mlxStatusLabel" data-i18n="status.visionOnly">Vision Only</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="main-stage">
+      <!-- Empty State (Single Unified Canvas) -->
+      <section class="empty-stage" id="emptyStage" aria-label="Drop files">
+        <div class="dropzone" id="emptyDropzone" tabindex="0" role="button" aria-label="Drop or choose files">
+          <div class="dropzone-glyph" aria-hidden="true">
+            <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+              <rect x="6" y="4" width="18" height="24" rx="3.5" stroke="currentColor" stroke-width="1.4" />
+              <path d="M11 12h8M11 16.5h8M11 21h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              <rect x="13" y="9" width="17" height="23" rx="3.5" fill="var(--bg-surface)" stroke="currentColor" stroke-width="1.4" />
+              <path d="M18 16.5h7M18 20.5h7M18 24.5h4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </div>
+          <h1 class="dropzone-title" data-i18n="empty.title">Drop books, PDFs, scripts, or scans</h1>
+          <p class="dropzone-subtitle" data-i18n="empty.subtitle">Clean book text, run local Apple Silicon OCR, and convert between studio formats.</p>
+          <div class="dropzone-actions">
+            <button type="button" class="btn-primary btn-choose" id="emptyChooseBtn">
+              <span data-i18n="empty.chooseFiles">Choose Files</span>
+              <kbd class="kbd">⌘O</kbd>
+            </button>
+          </div>
+          <p class="dropzone-formats" aria-label="Supported formats">PDF · EPUB · MOBI · RTF · TXT · MD · FDX · PNG · JPG · HEIC · TIFF · WEBP</p>
+        </div>
+      </section>
+
+      <!-- Active Workspace (Clean 2-Pane Studio) -->
+      <section class="workspace is-hidden" id="workspace" aria-label="Conversion Studio">
+        <!-- Left Pane (~340px fixed) -->
+        <aside class="sidebar">
+          <div class="sidebar-section queue-section">
+            <div class="section-header">
+              <div class="section-title-group">
+                <span class="section-label" data-i18n="queue.title">Files</span>
+                <span class="count-pill" id="queueCount">0</span>
+              </div>
+              <div class="section-actions">
+                <button type="button" class="ghost-btn" id="addMoreBtn" data-i18n-title="queue.addTooltip">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M8 3v10M3 8h10" />
+                  </svg>
+                  <span data-i18n="queue.add">Add</span>
+                </button>
+                <button type="button" class="ghost-btn" id="clearQueueBtn" data-i18n="queue.clear">Clear</button>
+              </div>
+            </div>
+
+            <ul class="queue-list" id="queueList" role="listbox" aria-label="File queue"></ul>
+          </div>
+
+          <!-- Controls Dock -->
+          <div class="controls-dock">
+            <!-- Output Format (Strictly 5 Pills) -->
+            <div class="control-block">
+              <span class="control-label" data-i18n="controls.outputFormat">Output Format</span>
+              <div class="format-pills" id="formatPills" role="radiogroup" aria-label="Output format">
+                <button type="button" class="format-pill" data-format="txt" role="radio" aria-checked="false">TXT</button>
+                <button type="button" class="format-pill is-active" data-format="md" role="radio" aria-checked="true">MD</button>
+                <button type="button" class="format-pill" data-format="pdf" role="radio" aria-checked="false">PDF</button>
+                <button type="button" class="format-pill" data-format="epub" role="radio" aria-checked="false">EPUB</button>
+                <button type="button" class="format-pill" data-format="rtf" role="radio" aria-checked="false">RTF</button>
+              </div>
+            </div>
+
+            <!-- 3 Clean Toggles -->
+            <div class="toggles-group">
+              <!-- Toggle 1: Clean Book Text + Pass 2 Sub-toggle -->
+              <div class="toggle-item">
+                <div class="toggle-row">
+                  <label class="toggle-meta" for="toggleCleanBook">
+                    <span class="toggle-title" data-i18n="controls.cleanBook">Clean Book Text</span>
+                    <span class="toggle-hint" data-i18n="controls.cleanBookHint">Headers, page numbers &amp; hyphens</span>
+                  </label>
+                  <label class="switch">
+                    <input type="checkbox" id="toggleCleanBook" checked />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="sub-control" id="polishSubControl">
+                  <div class="sub-row">
+                    <label class="sub-label" for="toggleMlxPolish" data-i18n="controls.pass2Polish">Pass 2 Polish (MLX)</label>
+                    <label class="switch switch-sm">
+                      <input type="checkbox" id="toggleMlxPolish" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Toggle 2: AI OCR (MLX) + Inline 2-way selector -->
+              <div class="toggle-item">
+                <div class="toggle-row">
+                  <label class="toggle-meta" for="toggleOcr">
+                    <span class="toggle-title" data-i18n="controls.aiOcr">AI OCR (MLX)</span>
+                    <span class="toggle-hint" data-i18n="controls.aiOcrHint">Scans, images &amp; hybrid PDFs</span>
+                  </label>
+                  <label class="switch">
+                    <input type="checkbox" id="toggleOcr" checked />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="sub-control" id="ocrEngineSubControl">
+                  <div class="inline-seg" role="radiogroup" aria-label="OCR Engine">
+                    <button type="button" class="inline-seg-btn is-active" data-ocr-engine="mlx" role="radio" aria-checked="true" data-i18n="controls.deepAi">Deep AI (MLX)</button>
+                    <button type="button" class="inline-seg-btn" data-ocr-engine="vision" role="radio" aria-checked="false" data-i18n="controls.instantVision">Instant (Vision)</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Toggle 3: Preserve Structure -->
+              <div class="toggle-item">
+                <div class="toggle-row">
+                  <label class="toggle-meta" for="toggleStructure">
+                    <span class="toggle-title" data-i18n="controls.preserveStructure">Preserve Structure</span>
+                    <span class="toggle-hint" data-i18n="controls.preserveStructureHint">Headings, screenplay cues &amp; lists</span>
+                  </label>
+                  <label class="switch">
+                    <input type="checkbox" id="toggleStructure" checked />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Primary CTA -->
+            <button type="button" class="btn-primary btn-convert" id="convertBtn">
+              <span class="btn-spinner is-hidden" id="convertSpinner" aria-hidden="true"></span>
+              <span class="btn-convert-label" id="convertBtnLabel" data-i18n="controls.convert">Convert</span>
+              <kbd class="kbd kbd-on-accent" id="convertKbd">⌘↵</kbd>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Right Pane (Fluid Studio Preview) -->
+        <section class="preview-pane" aria-label="Preview">
+          <!-- Preview Header Bar -->
+          <div class="preview-header">
+            <div class="preview-file-meta">
+              <h2 class="preview-title" id="previewTitle">—</h2>
+              <span class="meta-badge is-hidden" id="previewLangBadge">EN</span>
+              <span class="meta-badge meta-badge-subtle is-hidden" id="previewOcrBadge">MLX</span>
+            </div>
+
+            <div class="seg-pill view-seg" role="tablist" aria-label="Preview mode">
+              <button type="button" class="seg-btn is-active" data-view-mode="split" role="tab" aria-selected="true" data-i18n="preview.splitDiff">Split Diff</button>
+              <button type="button" class="seg-btn" data-view-mode="after" role="tab" aria-selected="false" data-i18n="preview.after">After</button>
+              <button type="button" class="seg-btn" data-view-mode="before" role="tab" aria-selected="false" data-i18n="preview.before">Before</button>
+            </div>
+
+            <div class="preview-actions">
+              <button type="button" class="hairline-btn" id="copyBtn" disabled data-i18n-title="preview.copyTooltip">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2.5" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+                <span id="copyBtnLabel" data-i18n="preview.copy">Copy</span>
+              </button>
+
+              <button type="button" class="hairline-btn" id="downloadBtn" disabled data-i18n-title="preview.downloadTooltip">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
+                </svg>
+                <span data-i18n="preview.download">Download</span>
+              </button>
+
+              <button type="button" class="hairline-btn" id="revealBtn" disabled data-i18n-title="preview.revealTooltip">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+                </svg>
+                <span data-i18n="preview.reveal">Reveal in Finder</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Exact Removal Counters Bar -->
+          <div class="stats-bar is-hidden" id="statsBar" aria-live="polite"></div>
+
+          <!-- Live Before / After Preview Stage -->
+          <div class="preview-body" id="previewBody">
+            <!-- Pending State -->
+            <div class="preview-placeholder" id="previewPending">
+              <div class="placeholder-inner">
+                <div class="placeholder-route" id="pendingRoute"></div>
+                <p class="placeholder-text" data-i18n="preview.pendingPrompt">Press Convert or ⌘↵ to process</p>
+              </div>
+            </div>
+
+            <!-- Converting State -->
+            <div class="preview-placeholder is-hidden" id="previewLoading">
+              <div class="placeholder-inner">
+                <span class="loader-ring" aria-hidden="true"></span>
+                <p class="placeholder-text" data-i18n="preview.processing">Processing document…</p>
+              </div>
+            </div>
+
+            <!-- Error State -->
+            <div class="preview-placeholder is-hidden" id="previewError">
+              <div class="placeholder-inner error-card">
+                <span class="error-title" data-i18n="preview.errorTitle">Conversion failed</span>
+                <p class="error-message" id="previewErrorMsg"></p>
+              </div>
+            </div>
+
+            <!-- Split Diff View -->
+            <div class="split-diff is-hidden" id="splitDiffView">
+              <div class="diff-col">
+                <div class="diff-col-header">
+                  <span class="diff-col-label" data-i18n="preview.before">Before</span>
+                  <span class="diff-col-stat" id="beforeStat"></span>
+                </div>
+                <div class="diff-scroll" id="diffScrollLeft">
+                  <div class="diff-lines" id="diffLinesLeft"></div>
+                </div>
+              </div>
+              <div class="diff-col">
+                <div class="diff-col-header">
+                  <span class="diff-col-label" data-i18n="preview.after">After</span>
+                  <span class="diff-col-stat" id="afterStat"></span>
+                </div>
+                <div class="diff-scroll" id="diffScrollRight">
+                  <div class="diff-lines" id="diffLinesRight"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Single View (After or Before) -->
+            <div class="single-view is-hidden" id="singleView">
+              <div class="single-scroll" id="singleScroll">
+                <article class="single-content" id="singleContent"></article>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Full-Window Drag & Drop Overlay -->
+  <div class="drag-overlay is-hidden" id="dragOverlay" aria-hidden="true">
+    <div class="drag-overlay-frame">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 16V4M7 9l5-5 5 5M4 20h16" />
+      </svg>
+      <span class="drag-overlay-text" data-i18n="drag.overlay">Drop files to add to queue</span>
+    </div>
+  </div>
+
+  <!-- In-App Model Manager Modal -->
+  <div class="modal-backdrop is-hidden" id="modelModal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle">
+    <div class="modal-panel" role="document">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="modelModalTitle" data-i18n="models.title">Local AI Models (MLX)</h2>
+          <p class="modal-subtitle" data-i18n="models.subtitle">On-device vision-language OCR for scanned books &amp; PDFs</p>
+        </div>
+        <button type="button" class="icon-close-btn" id="closeModalBtn" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Hardware Info Bar -->
+      <div class="hardware-bar" id="hardwareBar">
+        <span class="hardware-dot" aria-hidden="true"></span>
+        <span class="hardware-text" id="hardwareInfoText">Apple Silicon · Apple Vision Ready</span>
+      </div>
+
+      <!-- Models List -->
+      <div class="models-list" id="modelsList">
+        <div class="models-loading" data-i18n="models.loading">Loading local models…</div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-footnote" data-i18n="models.footnote">100% local on Apple Silicon. Models are stored privately on your Mac.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Subtle Toast Notification -->
+  <div class="toast is-hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Hidden File Input -->
+  <input
+    type="file"
+    id="fileInput"
+    multiple
+    hidden
+    accept=".pdf,.epub,.mobi,.azw3,.rtf,.txt,.md,.markdown,.fdx,.png,.jpg,.jpeg,.heic,.heif,.tif,.tiff,.webp"
+  />
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

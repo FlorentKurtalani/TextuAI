@@ -1,0 +1,75 @@
+# TextuAI — Build & End-to-End Verification Report
+
+**Date:** 2026-11-26  
+**Host Hardware:** Apple M6 (arm64), 32 GB Unified Memory, macOS 27.2.1  
+**Workspace:** `/Users/florent/Desktop/TextuAI`  
+**Installed App:** `/Applications/TextuAI.app` (plus 1-click launcher `~/Desktop/TextuAI/TextuAI.app`)
+
+---
+
+## 1. App Boot, Health & Native macOS Verification
+
+| Check | Status | Measured Result |
+| --- | --- | --- |
+| 1-click launch (`/Applications/TextuAI.app`) | **PASS** | Warm boot **0.86s** (cold post-rebuild **3.44s**); zero Terminal windows (`TERMINAL_OPENED=0`) |
+| Health check (`GET /api/health`) | **PASS** | HTTP 200: `{"status":"ok","chip":"Apple M6","memory_gb":32,"mlx_available":true,"vision_available":true,"active_model":"mlx-community/GLM-OCR-4bit","model_downloaded":true,"native":true}` |
+| Clean shutdown (`⌘Q` / Quit) | **PASS** | Child `uvicorn` process terminates cleanly; zero orphan processes |
+| EN / SQ instant UI toggle | **PASS** | Verified in live Apple `WKWebView`; 88/88 EN & SQ keys active (`ë`/`ç` rendered cleanly) |
+| Obsidian Dark / Porcelain Light toggle | **PASS** | `#0A0A0C` Obsidian ↔ `#F9F9F7` Porcelain verified via live WebKit snapshots |
+| Console / JS runtime errors | **PASS** | `0` console errors, `0` uncaught exceptions, `0` unhandled rejections |
+| Code signature & `Info.plist` | **PASS** | `plutil -lint` OK; ad-hoc signed native binaries (`TextuAI` 152K, `vision_ocr` 96K, `TextuAI.icns` 320K) |
+
+---
+
+## 2. Full Format Conversion Matrix (7 Document Inputs + Embedded-Image PDF OCR → 5 Outputs)
+
+Every cell below was verified end-to-end by converting the synthetic bilingual fixture (Albanian `ë, ç, Ë, Ç` + English), checking non-empty output size, re-opening the generated artifact (`pymupdf`, `ebooklib`, `/usr/bin/textutil`, UTF-8), and verifying 100% diacritic preservation:
+
+| Input Format | `TXT` | `MD` | `PDF` | `EPUB` | `RTF` | Albanian `ë/ç/Ë/Ç` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PDF (digital book)** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **EPUB** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **MOBI** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **RTF** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **TXT** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **MD** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **FDX (Final Draft XML)** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+| **PDF + Embedded Image (MLX OCR)** | PASS | PASS | PASS | PASS | PASS | 100% intact |
+
+Standalone image ingestion (`.png`, `.jpg`, `.webp`, `.tiff`, `.heic`) was also verified end-to-end via `pillow-heif` + OCR.
+
+---
+
+## 3. Book & PDF Body-Text Cleaner Verification (`book_bilingual.pdf`)
+
+Tested on a 5-page bilingual Albanian/English book PDF with repeating top title headers (`KRONIKA E GURIT — CHRONICLE IN STONE`), repeating bottom footers (`BOTIM AKADEMIK • TIRANË`), Roman (`ii`, `iii`) & Arabic (`1`, `2`, `3`) page numbers, and 9 hyphenated line breaks (`arki-tekturën`, `documen-tation`, `përpun-imit`, `distrac-ting`, `ndri-çonin`, `manu-scripts`, `Për-ndryshe`, `diacri-tics`, `trans-cription`):
+
+- **Running headers removed:** `5 / 5`
+- **Running footers removed:** `5 / 5`
+- **Roman & Arabic page numbers removed:** `5 / 5`
+- **Hyphenated line splits rejoined:** `9 / 9`
+- **Wrapped paragraphs repaired:** `10` (separate Albanian and English paragraphs strictly preserved)
+- **Before / After preview:** `raw_markdown` retains original headers/footers/page numbers while cleaned `after_text` removes all of them and displays exact stat chips in both EN and SQ.
+
+---
+
+## 4. Apple MLX Local OCR & Apple Vision Fallback
+
+- **Active MLX Model:** `mlx-community/GLM-OCR-4bit` (0.9B parameters, MIT license)
+- **Local Disk Size:** `1,196.0 MB` (~1.17 GB in `~/.cache/huggingface/hub`)
+- **Additional In-App Catalog Models:** `mlx-community/GLM-OCR-8bit` (~1.55 GB, MIT) and `mlx-community/PaddleOCR-VL-1.5-8bit` (~1.07 GB, Apache 2.0) — downloadable in 1 click via the in-app Model Manager with live progress bar.
+- **Measured Speed (Apple M6, Metal GPU):**
+  - Single blurred Albanian+English scan (`scan_sample.png`): **2.39s** (`100%` character accuracy on `Çështja`, `Është`, `ë`, `ç`, `Ë`, `Ç`, and English prose).
+  - 2-page hybrid PDF (`scanned_blurred.pdf`: Page 1 full blurred scan + Page 2 digital text with embedded blurred image): **6.82s** cold load + inference (`ocr_pages=1`, `ocr_embedded_images=1`), **100% exact recovery** of both the scanned page and embedded figure (`Shënim i Skanuar`, `përpikmëri`, `Çdo`, `Embedded PDF figure text`).
+- **Apple Vision Fallback (`native/bin/vision_ocr`):**
+  - Runs `VNRecognizeTextRequest` (`.accurate` + language correction) natively in **531 ms** for the entire 2-page hybrid PDF, automatically engaged in `Instant (Vision)` mode or whenever MLX weights are absent/disabled.
+
+---
+
+## 5. Automated Test Suite & Bugs Fixed During Verification
+
+- **Full Pytest Suite:** `.venv/bin/pytest -q` → **44 passed, 0 failed** (`6.88s`) across `test_formats.py`, `test_cleaner.py`, `test_ocr.py`, and `test_api.py`.
+- **Real Bugs Caught & Fixed During Verification:**
+  1. **macOS Desktop TCC stall when launching `/Applications/TextuAI.app`:** Launching `.venv/bin/python` directly from `~/Desktop/TextuAI` triggered macOS TCC folder gating. Fixed by making `/Applications/TextuAI.app` self-contained (`Contents/Resources/runtime/` using APFS copy-on-write `cp -cR` for `.venv` + bundled `backend/` and `frontend/`) and routing default outputs to `~/Library/Application Support/TextuAI/Outputs`. Result: zero TCC prompts and **0.86s** warm boot.
+  2. **Multi-line paragraph merging in `backend/cleaner/spatial.py`:** For multi-line `pymupdf` paragraph blocks, `box_h = py1 - py0` spanned the full block height rather than a single line height, causing adjacent paragraphs separated by a 22pt gap to merge. Fixed by bounding `line_h = min(box_h, font_size * 1.35)` when `font_size` is known. Verified distinct Albanian & English paragraphs stay separated while wrapped lines rejoin cleanly.
+  3. **PDF Unicode CMap fidelity (`backend/formats/export.py`):** Verified macOS system fonts (`Georgia.ttf`, `HelveticaNeue.ttc`, `Menlo.ttc`) via `pymupdf.Story` so `ë`, `ç`, `Ë`, `Ç` round-trip identically when extracted back from exported PDFs.

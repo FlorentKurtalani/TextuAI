@@ -1,0 +1,4 @@
+Përshëndetje nga TextuAI
+
+Çdo fjalë me ë, ç, Ë dhe Ç ruhet me besnikëri të plotë.
+Plain UTF-8 text fixture for local document conversion.

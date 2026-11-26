@@ -1,0 +1,23 @@
+[project]
+name = "textuai"
+version = "1.0.0"
+description = "100% local Apple Silicon document converter, cleaner, and AI OCR studio"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-multipart>=0.0.12",
+    "pymupdf>=1.25",
+    "ebooklib>=0.18",
+    "mobi>=0.3",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.3",
+    "pillow>=11.0",
+    "pillow-heif>=0.20",
+    "mlx-vlm>=0.3",
+    "huggingface-hub>=0.26",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
