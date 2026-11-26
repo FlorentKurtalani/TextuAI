@@ -9,6 +9,7 @@ from __future__ import annotations
 import gc
 import io
 import logging
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -54,6 +55,69 @@ MODEL_CATALOG: list[dict[str, Any]] = [
 ]
 
 _CATALOG_BY_ID: dict[str, dict[str, Any]] = {entry["id"]: entry for entry in MODEL_CATALOG}
+
+_OCR_PAGE_NUM_RE = re.compile(
+    r"^(?:[-–—•|\[\(]\s*)?(?:\d{1,4}|(?=[ivxlc])(?:c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))(?:\s*[-–—•|\]\)])?$",
+    re.IGNORECASE,
+)
+_OCR_H1_RE = re.compile(
+    r"^(?:KAPITULLI|CHAPTER|PJESA|PART|PARATHËNIE|PREFACE|PROLOGU?|EPILOGU?)\b.*",
+    re.IGNORECASE,
+)
+_OCR_H2_RE = re.compile(r"^(?:\d+\.\d+\.?)\s+\S+")
+_OCR_H3_RE = re.compile(r"^(?:\d+\.\d+\.\d+\.?)\s+\S+")
+
+
+def postprocess_ocr_book_text(text: str) -> str:
+    """Structure scanned-page OCR output into clean Markdown headings while ignoring page numbers.
+
+    Preserves Albanian diacritics (ë, ç, Ë, Ç) and existing Markdown headings verbatim.
+    """
+    cleaned = normalize_text(text).strip()
+    if not cleaned:
+        return ""
+
+    raw_blocks = [b.strip() for b in re.split(r"\n\s*\n", cleaned) if b.strip()]
+    if not raw_blocks:
+        return ""
+
+    # Drop lone page numbers at the very top or bottom of a scanned page.
+    if len(raw_blocks) >= 2 and "\n" not in raw_blocks[0] and _OCR_PAGE_NUM_RE.match(raw_blocks[0]):
+        raw_blocks = raw_blocks[1:]
+    if len(raw_blocks) >= 2 and "\n" not in raw_blocks[-1] and _OCR_PAGE_NUM_RE.match(raw_blocks[-1]):
+        raw_blocks = raw_blocks[:-1]
+
+    out_blocks: list[str] = []
+    for block in raw_blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        if len(lines) == 1:
+            line = lines[0]
+            if line.startswith("#"):
+                out_blocks.append(line)
+                continue
+            if len(line) <= 90 and _OCR_H1_RE.match(line):
+                out_blocks.append(f"# {line}")
+                continue
+            if len(line) <= 90 and _OCR_H3_RE.match(line) and not line.endswith("."):
+                out_blocks.append(f"### {line}")
+                continue
+            if len(line) <= 90 and _OCR_H2_RE.match(line) and not line.endswith("."):
+                out_blocks.append(f"## {line}")
+                continue
+            letters = [ch for ch in line if ch.isalpha()]
+            if (
+                4 <= len(letters) <= 64
+                and len(line) <= 72
+                and all(ch.isupper() for ch in letters)
+                and not line.endswith((".", ",", ";", ":"))
+            ):
+                out_blocks.append(f"## {line}")
+                continue
+        out_blocks.append("\n".join(lines))
+
+    return normalize_text("\n\n".join(out_blocks)).strip()
 
 
 def _prepare_image_path(image_input: Path | bytes) -> tuple[Path, bool]:
@@ -430,7 +494,7 @@ class MLXModelManager:
                     verbose=False,
                 )
                 raw_text = out.text if hasattr(out, "text") else str(out)
-                return normalize_text(raw_text).strip()
+                return postprocess_ocr_book_text(raw_text)
         finally:
             if should_unlink:
                 img_path.unlink(missing_ok=True)

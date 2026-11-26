@@ -566,6 +566,9 @@
     addCounter(stats.footers_removed, "stats.footers", true);
     addCounter(stats.page_numbers_removed, "stats.pageNumbers", true);
     addCounter(stats.hyphens_joined, "stats.hyphens", true);
+    addCounter(stats.headings_detected, "stats.headings", false);
+    addCounter(stats.footnotes_isolated, "stats.footnotes", true);
+    addCounter(stats.cross_page_joins, "stats.crossPage", true);
     addCounter(stats.paragraphs_repaired, "stats.paragraphs", false);
     addCounter(stats.ocr_pages, "stats.ocrPages", false);
     addCounter(stats.ocr_embedded_images, "stats.ocrImages", false);

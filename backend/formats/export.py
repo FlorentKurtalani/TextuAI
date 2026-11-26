@@ -7,6 +7,7 @@ All outputs strictly preserve UTF-8 NFC Albanian diacritics (ë, ç, Ë, Ç) and
 from __future__ import annotations
 
 import html
+import re
 import subprocess
 import tempfile
 import uuid
@@ -15,9 +16,10 @@ from pathlib import Path
 import pymupdf
 from ebooklib import epub
 
-from backend.ir import DocumentIR, TextBlock, normalize_text
+from backend.ir import DocumentIR, Footnote, TextBlock, normalize_text
 
 SUPPORTED_OUTPUT_FORMATS: tuple[str, ...] = ("txt", "md", "pdf", "epub", "rtf")
+_FN_REF_RE = re.compile(r"\[\^([A-Za-z0-9_-]+)\]")
 
 _MACOS_FONT_DIRS: tuple[Path, ...] = (
     Path("/System/Library/Fonts"),
@@ -187,6 +189,24 @@ hr {{
     border-top: 0.75pt solid #CCCCD4;
     margin: 14pt 0;
 }}
+.fn-ref {{
+    font-size: 7.5pt;
+    vertical-align: super;
+    color: #444450;
+}}
+.notes-section {{
+    margin-top: 18pt;
+    font-size: 9.2pt;
+    line-height: 1.45;
+    color: #33333C;
+}}
+.notes-title {{
+    font-size: 11pt;
+    margin: 8pt 0 6pt 0;
+}}
+.note-item {{
+    margin: 0 0 5pt 0;
+}}
 {_SCREENPLAY_CSS}
 </style>
 </head>
@@ -237,19 +257,22 @@ hr {{
     return output_path
 
 
-def _split_epub_chapters(ir: DocumentIR, preserve_structure: bool) -> list[tuple[str, DocumentIR]]:
-    """Split `DocumentIR` blocks into EPUB chapters on level-1 headings when structured."""
+def _split_epub_chapters(
+    ir: DocumentIR,
+    preserve_structure: bool,
+) -> list[tuple[str, DocumentIR, list[Footnote]]]:
+    """Split `DocumentIR` into Kindle-ready chapters on H1 and attach chapter footnotes."""
     default_title = _resolve_doc_title(ir)
     if not preserve_structure or not ir.blocks:
-        return [(default_title, ir)]
+        return [(default_title, ir, list(ir.footnotes))]
 
-    chapters: list[tuple[str, list[TextBlock]]] = []
+    raw_chapters: list[tuple[str, list[TextBlock]]] = []
     current_title = default_title
     current_blocks: list[TextBlock] = []
 
     for blk in ir.blocks:
         if blk.kind == "heading" and (blk.level or 1) == 1 and current_blocks:
-            chapters.append((current_title, current_blocks))
+            raw_chapters.append((current_title, current_blocks))
             current_title = blk.text.strip() or default_title
             current_blocks = [blk]
         else:
@@ -258,17 +281,52 @@ def _split_epub_chapters(ir: DocumentIR, preserve_structure: bool) -> list[tuple
             current_blocks.append(blk)
 
     if current_blocks:
-        chapters.append((current_title, current_blocks))
+        raw_chapters.append((current_title, current_blocks))
 
-    result: list[tuple[str, DocumentIR]] = []
-    for ch_title, ch_blocks in chapters:
-        sub_ir = DocumentIR(metadata=ir.metadata, blocks=ch_blocks)
-        result.append((ch_title, sub_ir))
-    return result or [(default_title, ir)]
+    if not raw_chapters:
+        return [(default_title, ir, list(ir.footnotes))]
+
+    fn_by_id: dict[str, Footnote] = {fn.id: fn for fn in ir.footnotes}
+    assigned_ids: set[str] = set()
+    chapter_footnotes: list[list[Footnote]] = [[] for _ in raw_chapters]
+
+    # 1. Assign footnotes referenced inline inside each chapter (`[^id]`).
+    for ch_idx, (_, ch_blocks) in enumerate(raw_chapters):
+        for blk in ch_blocks:
+            for fid in _FN_REF_RE.findall(blk.text):
+                if fid in fn_by_id and fid not in assigned_ids:
+                    chapter_footnotes[ch_idx].append(fn_by_id[fid])
+                    assigned_ids.add(fid)
+
+    # 2. Assign any remaining footnotes by page range (or fallback to the last chapter).
+    remaining = [fn for fn in ir.footnotes if fn.id not in assigned_ids]
+    if remaining:
+        ch_page_sets: list[set[int]] = [
+            {b.page for b in ch_blocks if b.page is not None}
+            for _, ch_blocks in raw_chapters
+        ]
+        for fn in remaining:
+            placed = False
+            if fn.page is not None:
+                for ch_idx, pages in enumerate(ch_page_sets):
+                    if fn.page in pages:
+                        chapter_footnotes[ch_idx].append(fn)
+                        assigned_ids.add(fn.id)
+                        placed = True
+                        break
+            if not placed:
+                chapter_footnotes[-1].append(fn)
+                assigned_ids.add(fn.id)
+
+    result: list[tuple[str, DocumentIR, list[Footnote]]] = []
+    for (ch_title, ch_blocks), ch_fns in zip(raw_chapters, chapter_footnotes):
+        sub_ir = DocumentIR(metadata=ir.metadata, blocks=ch_blocks, footnotes=ch_fns)
+        result.append((ch_title, sub_ir, ch_fns))
+    return result
 
 
 def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) -> Path:
-    """Export a valid EPUB3 book via `ebooklib` with UTF-8 XHTML chapters and clean CSS."""
+    """Export a Kindle-ready zero-margin reflowable EPUB3 with clickable TOC and pop-up footnotes."""
     title = _resolve_doc_title(ir)
     lang = "sq" if ir.metadata.language in ("sq", "bilingual") else "en"
 
@@ -279,19 +337,47 @@ def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) ->
     if ir.metadata.author.strip():
         book.add_author(normalize_text(ir.metadata.author.strip()))
 
-    stylesheet_text = f"""body {{
-    font-family: Georgia, "Times New Roman", serif;
-    line-height: 1.6;
-    margin: 5% 6%;
-    color: #18181B;
+    # Zero fixed PDF margins, zero fixed widths, reflowable e-reader typography.
+    stylesheet_text = f"""html, body {{
+    margin: 0;
+    padding: 0;
+    width: auto;
+    max-width: none;
+}}
+body {{
+    font-family: Georgia, "Bookerly", "Times New Roman", serif;
+    line-height: 1.55;
+    text-align: left;
+    color: inherit;
 }}
 h1, h2, h3, h4, h5, h6 {{
     font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
     line-height: 1.25;
-    margin-top: 1.4em;
-    margin-bottom: 0.5em;
+    page-break-after: avoid;
+    break-after: avoid;
 }}
-p {{ margin: 0 0 0.85em 0; }}
+h1 {{
+    page-break-before: always;
+    break-before: page;
+    font-size: 1.55em;
+    margin: 1.2em 0 0.6em 0;
+}}
+h2 {{
+    font-size: 1.25em;
+    margin: 1.2em 0 0.45em 0;
+}}
+h3 {{
+    font-size: 1.08em;
+    margin: 1em 0 0.35em 0;
+}}
+p {{
+    margin: 0 0 0.75em 0;
+    text-indent: 0;
+}}
+ul, ol {{
+    margin: 0.4em 0 0.8em 0;
+    padding-left: 1.4em;
+}}
 blockquote {{
     margin: 0.8em 0 0.8em 1em;
     padding-left: 0.8em;
@@ -307,6 +393,33 @@ pre {{
     padding: 0.7em 0.9em;
     white-space: pre-wrap;
 }}
+a.noteref {{
+    text-decoration: none;
+    font-size: 0.75em;
+    vertical-align: super;
+    line-height: 0;
+}}
+section.footnotes {{
+    margin-top: 2em;
+    padding-top: 0.75em;
+    border-top: 1px solid #999;
+    font-size: 0.9em;
+}}
+.footnotes-title {{
+    font-size: 1.05em;
+    margin: 0 0 0.6em 0;
+}}
+aside.footnote {{
+    margin: 0 0 0.55em 0;
+}}
+.fn-num {{
+    font-weight: bold;
+    margin-right: 0.25em;
+}}
+a.footnote-backref {{
+    text-decoration: none;
+    margin-left: 0.3em;
+}}
 {_SCREENPLAY_CSS}
 """
     css_item = epub.EpubItem(
@@ -319,21 +432,49 @@ pre {{
 
     chapter_specs = _split_epub_chapters(ir, preserve_structure)
     epub_chapters: list[epub.EpubHtml] = []
+    toc_entries: list[object] = []
     body_class = ' class="screenplay"' if (ir.metadata.is_screenplay and preserve_structure) else ""
 
-    for idx, (ch_title, ch_ir) in enumerate(chapter_specs, start=1):
-        ch_body = ch_ir.to_html_body(preserve_structure=preserve_structure).strip()
+    for idx, (ch_title, ch_ir, ch_fns) in enumerate(chapter_specs, start=1):
+        file_name = f"chap_{idx:02d}.xhtml"
+
+        # Assign stable anchors for H2/H3 subheadings to build nested clickable TOC.
+        heading_anchors: dict[int, str] = {}
+        sub_links: list[epub.Link] = []
+        sub_seq = 0
+        if preserve_structure:
+            for blk_idx, blk in enumerate(ch_ir.blocks):
+                if blk.kind == "heading" and blk.level in (2, 3) and blk.text.strip():
+                    sub_seq += 1
+                    anchor_id = f"sec-{sub_seq}"
+                    heading_anchors[blk_idx] = anchor_id
+                    sub_links.append(
+                        epub.Link(
+                            f"{file_name}#{anchor_id}",
+                            normalize_text(blk.text.strip()),
+                            f"toc-{idx}-{anchor_id}",
+                        )
+                    )
+
+        ch_body = ch_ir.to_html_body(
+            preserve_structure=preserve_structure,
+            epub_mode=True,
+            footnotes=ch_fns,
+            heading_anchors=heading_anchors,
+        ).strip()
         if not ch_body:
             ch_body = "<p>&#160;</p>"
+
         ch_item = epub.EpubHtml(
             title=normalize_text(ch_title),
-            file_name=f"chap_{idx:02d}.xhtml",
+            file_name=file_name,
             lang=lang,
         )
         ch_item.add_item(css_item)
         ch_item.content = (
             f'<?xml version="1.0" encoding="utf-8"?>\n'
-            f'<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">\n'
+            f'<html xmlns="http://www.w3.org/1999/xhtml" '
+            f'xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">\n'
             f"<head>\n"
             f'  <meta charset="utf-8" />\n'
             f"  <title>{html.escape(normalize_text(ch_title))}</title>\n"
@@ -347,7 +488,12 @@ pre {{
         book.add_item(ch_item)
         epub_chapters.append(ch_item)
 
-    book.toc = tuple(epub_chapters)
+        if sub_links:
+            toc_entries.append((ch_item, sub_links))
+        else:
+            toc_entries.append(ch_item)
+
+    book.toc = tuple(toc_entries)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
     book.spine = ["nav", *epub_chapters]
@@ -376,6 +522,9 @@ h2 {{ font-family: Helvetica, sans-serif; font-size: 16pt; font-weight: bold; }}
 h3 {{ font-family: Helvetica, sans-serif; font-size: 13pt; font-weight: bold; }}
 blockquote {{ margin-left: 24pt; font-style: italic; }}
 pre, code {{ font-family: Menlo, Courier, monospace; font-size: 10pt; }}
+.fn-ref {{ font-size: 8.5pt; vertical-align: super; }}
+.notes-section {{ margin-top: 18pt; font-size: 10pt; }}
+.note-item {{ margin: 0 0 6pt 0; }}
 {_SCREENPLAY_CSS}
 </style>
 </head>

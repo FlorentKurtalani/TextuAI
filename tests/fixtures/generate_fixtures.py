@@ -443,8 +443,199 @@ def create_fdx_fixture() -> None:
     out.write_text(fdx_xml, encoding="utf-8")
 
 
+def create_kindle_book_test_pdf() -> Path:
+    """Create a 4-page bilingual book PDF exercising H1/H2/H3, wide margins,
+    repeating headers/footers, Roman & Arabic page numbers, cross-page sentences,
+    and bottom-of-page footnotes with separator rules & Albanian ë/ç/Ë/Ç diacritics.
+    """
+    out = FIXTURES_DIR / "kindle_book_test.pdf"
+    doc = pymupdf.open()
+    regular_font = pymupdf.Font(fontfile=FONT_REGULAR)
+
+    left_margin = 96.0  # Wide fixed PDF margins to test zero-margin reflow
+
+    def draw_header_footer(page: pymupdf.Page, page_num: str) -> None:
+        page.insert_text(
+            (left_margin, 44),
+            "HISTORIA E SHKRIMIT — HISTORY OF PRINT",
+            fontname="ar",
+            fontsize=8.5,
+            color=(0.35, 0.35, 0.35),
+        )
+        page.insert_text(
+            (left_margin, 790),
+            "SHTËPIA BOTUESE • TIRANË",
+            fontname="ar",
+            fontsize=8.5,
+            color=(0.4, 0.4, 0.4),
+        )
+        page.insert_text(
+            (292, 814),
+            page_num,
+            fontname="ar",
+            fontsize=9.5,
+            color=(0.2, 0.2, 0.2),
+        )
+
+    def draw_line_with_sup(
+        page: pymupdf.Page,
+        y: float,
+        before_sup: str,
+        sup_marker: str,
+        after_sup: str,
+        fontsize: float = 11.0,
+    ) -> None:
+        x = left_margin
+        page.insert_text((x, y), before_sup, fontname="ar", fontsize=fontsize)
+        x += regular_font.text_length(before_sup, fontsize=fontsize)
+        page.insert_text((x, y - 3.6), sup_marker, fontname="ar", fontsize=7.0)
+        x += regular_font.text_length(sup_marker, fontsize=7.0)
+        if after_sup:
+            page.insert_text((x, y), after_sup, fontname="ar", fontsize=fontsize)
+
+    def draw_footnote_area(page: pymupdf.Page, y_rule: float, notes: list[str]) -> None:
+        # Classic horizontal footnote separator rule
+        page.draw_line(
+            pymupdf.Point(left_margin, y_rule),
+            pymupdf.Point(left_margin + 145.0, y_rule),
+            color=(0.25, 0.25, 0.25),
+            width=0.75,
+        )
+        y = y_rule + 16.0
+        for note in notes:
+            for line in note.splitlines():
+                page.insert_text(
+                    (left_margin, y),
+                    line,
+                    fontname="ar",
+                    fontsize=8.5,
+                    color=(0.15, 0.15, 0.15),
+                )
+                y += 12.5
+            y += 5.0
+
+    # --- PAGE 1 (Roman page iv): H1 Chapter 1 + H2 Subheading + 2 footnotes + cross-page sentence ---
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_font(fontname="ar", fontfile=FONT_REGULAR)
+    p1.insert_font(fontname="arb", fontfile=FONT_BOLD)
+    draw_header_footer(p1, "iv")
+
+    p1.insert_text((left_margin, 128), "KAPITULLI I: QYTETI DHE FJALA", fontname="arb", fontsize=19.0)
+    p1.insert_text((left_margin, 168), "1.1 Rrënjët e Gjuhës së Shkruar", fontname="arb", fontsize=14.0)
+
+    y = 204.0
+    draw_line_with_sup(
+        p1,
+        y,
+        "Në arkivat e vjetra të Mesdheut",
+        "1",
+        ", studiuesit gjetën fletë të",
+    )
+    y += 18.0
+    p1.insert_text((left_margin, y), "ruajtura me kujdes për trashëgiminë gjuhësore dhe arki-", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p1.insert_text((left_margin, y), "tekturën e bibliotekave publike.", fontname="ar", fontsize=11.0)
+
+    y += 32.0
+    draw_line_with_sup(
+        p1,
+        y,
+        "This bilingual edition examines early Albanian",
+        "2",
+        " typography",
+    )
+    y += 18.0
+    p1.insert_text((left_margin, y), "across coastal towns, while modern scholars discovered rare", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p1.insert_text((left_margin, y), "chronicles describing everyday life and trade routes in", fontname="ar", fontsize=11.0)
+
+    draw_footnote_area(
+        p1,
+        668.0,
+        [
+            "1. Arkivi Qendror Shtetëror, dosja 14, Tiranë — shënim për shkronjat ë dhe ç.",
+            "2. Early printed volumes preserved both Ë and Ç across liturgical\nand secular editions.",
+        ],
+    )
+
+    # --- PAGE 2 (Arabic 1): Cross-page continuation + H3 section + footnote 3 + cross-page hyphen ---
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_font(fontname="ar", fontfile=FONT_REGULAR)
+    p2.insert_font(fontname="arb", fontfile=FONT_BOLD)
+    draw_header_footer(p2, "1")
+
+    y = 120.0
+    p2.insert_text((left_margin, y), "ancient Adriatic ports, preserving every diacritic cleanly", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p2.insert_text((left_margin, y), "for readers across generations.", fontname="ar", fontsize=11.0)
+
+    y += 36.0
+    p2.insert_text((left_margin, y), "Shënim Metodologjik", fontname="arb", fontsize=12.0)
+
+    y += 28.0
+    p2.insert_text((left_margin, y), "Përpunimi i librave digjitalë kërkon heqjen e kufijve fiksë [3]", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p2.insert_text((left_margin, y), "dhe transformoi mënyrën se si botuesit bashkëkohorë harto-", fontname="ar", fontsize=11.0)
+
+    draw_footnote_area(
+        p2,
+        690.0,
+        [
+            "[3] Çdo fusnotë izolohet nga rrjedha kryesore përpara bashkimit të paragrafëve.",
+        ],
+    )
+
+    # --- PAGE 3 (Arabic 2): Cross-page hyphen continuation + H1 Chapter 2 + H2 Subheading + mid-sentence end ---
+    p3 = doc.new_page(width=595, height=842)
+    p3.insert_font(fontname="ar", fontfile=FONT_REGULAR)
+    p3.insert_font(fontname="arb", fontfile=FONT_BOLD)
+    draw_header_footer(p3, "2")
+
+    y = 120.0
+    p3.insert_text((left_margin, y), "nin botime të qarta për lexuesit e rinj në Tiranë dhe Shkodër.", fontname="ar", fontsize=11.0)
+
+    y += 46.0
+    p3.insert_text((left_margin, y), "KAPITULLI II: SHTYPSHKRONJA E RE", fontname="arb", fontsize=19.0)
+    y += 38.0
+    p3.insert_text((left_margin, y), "2.1 Tipografia Moderne Shqipe", fontname="arb", fontsize=14.0)
+
+    y += 34.0
+    p3.insert_text((left_margin, y), "Është e domosdoshme që formatimi i ri për lexues elektronikë*", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p3.insert_text((left_margin, y), "të mos ndërpritet nga shënimet e poshtme. Arkivi mblodhi botime nga", fontname="ar", fontsize=11.0)
+
+    draw_footnote_area(
+        p3,
+        695.0,
+        [
+            "* Përfshin pajisjet Kindle dhe Apple Books me rrjedhë pa margjina fikse.",
+        ],
+    )
+
+    # --- PAGE 4 (Arabic 3): Cross-page capitalized proper-noun continuation + closing paragraph ---
+    p4 = doc.new_page(width=595, height=842)
+    p4.insert_font(fontname="ar", fontfile=FONT_REGULAR)
+    p4.insert_font(fontname="arb", fontfile=FONT_BOLD)
+    draw_header_footer(p4, "3")
+
+    y = 120.0
+    p4.insert_text((left_margin, y), "Shkodra, Korça dhe Prishtina, ensuring seamless bilingual", fontname="ar", fontsize=11.0)
+    y += 18.0
+    p4.insert_text((left_margin, y), "readability across every screen size.", fontname="ar", fontsize=11.0)
+
+    y += 32.0
+    p4.insert_text((left_margin, y), "Ky kapitull përmbyll analizën me saktësi të plotë për ë, ç, Ë dhe Ç.", fontname="ar", fontsize=11.0)
+
+    doc.set_metadata({"title": "Historia e Shkrimit — History of Print", "author": "Autori i Testit"})
+    doc.subset_fonts()
+    doc.save(out, garbage=4, deflate=True)
+    doc.close()
+    return out
+
+
 def main() -> None:
     create_book_bilingual_pdf()
+    create_kindle_book_test_pdf()
     create_scanned_and_image_fixtures()
     create_text_and_md_fixtures()
     create_rtf_fixture()

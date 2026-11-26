@@ -68,8 +68,26 @@ Tested on a 5-page bilingual Albanian/English book PDF with repeating top title 
 
 ## 5. Automated Test Suite & Bugs Fixed During Verification
 
-- **Full Pytest Suite:** `.venv/bin/pytest -q` → **44 passed, 0 failed** (`6.88s`) across `test_formats.py`, `test_cleaner.py`, `test_ocr.py`, and `test_api.py`.
+- **Full Pytest Suite:** `.venv/bin/pytest -q` → **49 passed, 0 failed** (`7.71s`) across `test_formats.py`, `test_cleaner.py`, `test_kindle_reflow.py`, `test_ocr.py`, and `test_api.py`.
 - **Real Bugs Caught & Fixed During Verification:**
   1. **macOS Desktop TCC stall when launching `/Applications/TextuAI.app`:** Launching `.venv/bin/python` directly from `~/Desktop/TextuAI` triggered macOS TCC folder gating. Fixed by making `/Applications/TextuAI.app` self-contained (`Contents/Resources/runtime/` using APFS copy-on-write `cp -cR` for `.venv` + bundled `backend/` and `frontend/`) and routing default outputs to `~/Library/Application Support/TextuAI/Outputs`. Result: zero TCC prompts and **0.86s** warm boot.
   2. **Multi-line paragraph merging in `backend/cleaner/spatial.py`:** For multi-line `pymupdf` paragraph blocks, `box_h = py1 - py0` spanned the full block height rather than a single line height, causing adjacent paragraphs separated by a 22pt gap to merge. Fixed by bounding `line_h = min(box_h, font_size * 1.35)` when `font_size` is known. Verified distinct Albanian & English paragraphs stay separated while wrapped lines rejoin cleanly.
   3. **PDF Unicode CMap fidelity (`backend/formats/export.py`):** Verified macOS system fonts (`Georgia.ttf`, `HelveticaNeue.ttc`, `Menlo.ttc`) via `pymupdf.Story` so `ë`, `ç`, `Ë`, `Ç` round-trip identically when extracted back from exported PDFs.
+
+---
+
+## 6. Kindle-Grade Reflowable Book, Heading/TOC & Footnote Pipeline
+
+Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_book_test.pdf`](file:///Users/florent/Desktop/TextuAI/tests/fixtures/kindle_book_test.pdf) (wide 96pt PDF margins, 2× H1 chapters, 2× H2 subheadings, 1× H3 section, repeating headers/footers, Roman `iv` + Arabic `1–3` page numbers, 3 sentences broken across pages including cross-page hyphenation and proper-noun continuation, and 4 bottom-of-page footnotes under horizontal separator rules with raised superscripts, `[3]`, and `*` markers + Albanian `ë/ç/Ë/Ç`):
+
+| Target Format | Status | Verified Capabilities |
+| --- | :---: | --- |
+| **EPUB3 (Kindle-ready)** | **PASS** | Zero fixed PDF margins (`margin: 0; padding: 0; width: auto`), H1 chapter splitting (`chap_01.xhtml`, `chap_02.xhtml`), nested clickable TOC (`nav.xhtml` + `toc.ncx` with H1/H2/H3 anchors), Kindle pop-up footnotes (`epub:type="noteref"` → `<aside epub:type="footnote">` + backlinks), zero footnotes inside body prose, 100% `ë/ç/Ë/Ç` |
+| **Markdown (`.md`)** | **PASS** | `#` / `##` / `###` hierarchy preserved, seamless cross-page reflow, standard `[^1]`..`[^4]` inline + `[^1]:`..`[^4]:` definitions, 100% `ë/ç/Ë/Ç` |
+| **Plain Text (`.txt`)** | **PASS** | Continuous reflowed paragraphs, `[1]`..`[4]` references, dedicated `--- Shënime / Notes ---` section, zero footnotes inline, 100% `ë/ç/Ë/Ç` |
+| **RTF (`.rtf`)** | **PASS** | Valid native `textutil` RTF with dedicated Notes section, stitched prose, 100% `ë/ç/Ë/Ç` |
+| **PDF (`.pdf`)** | **PASS** | Clean typographic reflowed PDF with dedicated Notes section, zero original headers/footers, 100% `ë/ç/Ë/Ç` |
+
+- **Exact Cleaner & Reflow Counters (`kindle_book_test.pdf`):** `4 headers`, `4 footers`, `4 page numbers`, `2 hyphen splits`, `5 headings (H1/H2/H3)`, `4 footnotes isolated`, `3 cross-page joins`, `9 paragraphs repaired` (all surfaced cleanly as EN/SQ chips in the Before/After UI preview).
+- **Live `/Applications/TextuAI.app` Verification:** Rebuilt via `native/build_app.sh`, booted silently (`TERMINAL_OPENED=0`), passed `/api/health` HTTP 200, converted `kindle_book_test.pdf → EPUB` in **16 ms**, and shut down with zero orphan processes.
+
