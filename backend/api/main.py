@@ -1,13 +1,15 @@
-"""FastAPI application for TextuAI — 100% local Apple Silicon studio server."""
+"""FastAPI application for TextuAI v1.1.0 — 100% local Apple Silicon studio server."""
 
 from __future__ import annotations
 
-import functools
+import gc
+import json
 import os
 import subprocess
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from pydantic import BaseModel
 
 from backend.api.jobs import JobRecord, allocate_output_path, job_store
 from backend.cleaner import clean_document
+from backend.estimator import estimate_batch, get_hardware_telemetry, recommended_workers
 from backend.formats import (
     SUPPORTED_INPUT_EXTENSIONS,
     SUPPORTED_OUTPUT_FORMATS,
@@ -26,9 +29,16 @@ from backend.formats import (
     ingest_file,
 )
 from backend.ir import normalize_text
+from backend.metadata import (
+    extract_author_title,
+    format_smart_filename,
+    generate_cover_thumbnail_data_url,
+    generate_minimal_cover,
+)
 from backend.ocr import is_vision_available, make_ocr_callback, model_manager
+from backend.updater import check_for_updates, download_and_install_update
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -50,32 +60,6 @@ app.add_middleware(
 )
 
 
-@functools.lru_cache(maxsize=1)
-def _hardware_info() -> dict[str, Any]:
-    chip = "Apple Silicon"
-    memory_gb = 0
-    try:
-        out = subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
-            text=True,
-            timeout=2,
-        ).strip()
-        if out:
-            chip = out
-    except Exception:
-        pass
-    try:
-        mem = subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "hw.memsize"],
-            text=True,
-            timeout=2,
-        ).strip()
-        memory_gb = max(1, round(int(mem) / (1024**3)))
-    except Exception:
-        pass
-    return {"chip": chip, "memory_gb": memory_gb}
-
-
 class ModelRequest(BaseModel):
     model_id: str
 
@@ -83,6 +67,19 @@ class ModelRequest(BaseModel):
 class RevealRequest(BaseModel):
     path: str | None = None
     job_id: str | None = None
+
+
+class CoverPreviewRequest(BaseModel):
+    title: str
+    author: str = ""
+    theme: str = "dark"
+    accent_index: int | None = None
+
+
+class UpdateInstallRequest(BaseModel):
+    download_url: str
+    sha256: str
+    relaunch: bool = True
 
 
 def _run_conversion_sync(
@@ -93,6 +90,11 @@ def _run_conversion_sync(
     ocr_mode: str,
     preserve_structure: bool,
     mlx_polish: bool,
+    rename_mode: str = "off",
+    rename_template: str = "{Author} - {Title}",
+    custom_filename: str = "",
+    auto_cover: str = "off",
+    cover_theme: str = "dark",
 ) -> JobRecord:
     t0 = time.perf_counter()
     fmt = output_format.lower().strip().lstrip(".")
@@ -119,8 +121,6 @@ def _run_conversion_sync(
 
         ir = ingest_file(tmp_in, ocr_callback=ocr_callback, ocr_enabled=ocr_enabled)
         ir.metadata.source_filename = normalize_text(original_filename)
-        if not ir.metadata.title:
-            ir.metadata.title = Path(original_filename).stem
         if engines_used:
             ir.metadata.ocr_engine_used = "mlx" if "mlx" in engines_used else engines_used[-1]
 
@@ -131,12 +131,60 @@ def _run_conversion_sync(
 
         ir.refresh_language()
 
+        # Smart Author & Title detection (deterministic first, optional MLX fallback when renaming)
+        rmode = (rename_mode or "off").strip().lower()
+        use_mlx_rename = rmode in ("kindle", "custom") and ocr_mode.lower() == "mlx"
+        detected_author, detected_title = extract_author_title(
+            ir,
+            source_filename=original_filename,
+            use_mlx_fallback=use_mlx_rename,
+        )
+        if detected_title and (not ir.metadata.title or rmode in ("kindle", "custom")):
+            ir.metadata.title = detected_title
+        if detected_author and (not ir.metadata.author or rmode in ("kindle", "custom")):
+            ir.metadata.author = detected_author
+        if not ir.metadata.title:
+            ir.metadata.title = Path(original_filename).stem
+
+        # Resolve target output filename (inline override > smart rename > source stem)
+        cleaned_inline = normalize_text(custom_filename).strip()
+        if cleaned_inline:
+            target_stem = Path(cleaned_inline).stem if cleaned_inline.lower().endswith(f".{fmt}") else cleaned_inline
+        elif rmode in ("kindle", "custom"):
+            target_stem = format_smart_filename(
+                detected_author,
+                detected_title,
+                mode=rmode,
+                template=rename_template or "{Author} - {Title}",
+                fallback_stem=Path(original_filename).stem,
+            )
+        else:
+            target_stem = Path(original_filename).stem
+
+        # Minimalist Swiss/Braun Auto-Cover generation for EPUB / PDF
+        cover_preview_url: str | None = None
+        cover_mode = (auto_cover or "off").strip().lower()
+        should_generate_cover = fmt in ("epub", "pdf") and (
+            cover_mode == "always"
+            or (cover_mode == "missing" and not ir.has_existing_cover)
+        )
+        if should_generate_cover:
+            cover_bytes = generate_minimal_cover(
+                title=ir.metadata.title or target_stem,
+                author=ir.metadata.author or detected_author,
+                theme="light" if (cover_theme or "dark").strip().lower() == "light" else "dark",
+                output_format="png",
+            )
+            ir.cover_bytes = cover_bytes
+            ir.cover_mime = "image/png"
+            cover_preview_url = generate_cover_thumbnail_data_url(cover_bytes, width=160)
+
         if fmt == "txt":
             after_text = ir.to_plain_text(preserve_structure=preserve_structure)
         else:
             after_text = ir.to_markdown(preserve_structure=preserve_structure)
 
-        out_path = allocate_output_path(original_filename, fmt)
+        out_path = allocate_output_path(f"{target_stem}.{fmt}", fmt)
         export_document(ir, fmt, out_path, preserve_structure=preserve_structure)
 
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -151,6 +199,10 @@ def _run_conversion_sync(
             stats=ir.clean_stats.to_dict(),
             metadata=ir.metadata.to_dict(),
             duration_ms=elapsed_ms,
+            detected_author=detected_author,
+            detected_title=detected_title,
+            smart_filename=out_path.name,
+            cover_preview_data_url=cover_preview_url,
         )
         return job_store.add(record)
     finally:
@@ -160,19 +212,72 @@ def _run_conversion_sync(
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    hw = _hardware_info()
+    hw = get_hardware_telemetry()
     active_model = model_manager.active_model_id
     return {
         "status": "ok",
         "version": APP_VERSION,
         "chip": hw["chip"],
-        "memory_gb": hw["memory_gb"],
+        "cores": hw["cores"],
+        "memory_gb": hw["total_ram_gb"],
+        "free_memory_gb": hw["free_ram_gb"],
+        "recommended_workers": hw["recommended_workers"],
+        "hardware_status": hw["status"],
         "mlx_available": model_manager.is_mlx_available(),
         "vision_available": is_vision_available(),
         "active_model": active_model,
         "model_downloaded": model_manager.is_model_downloaded(active_model),
         "native": os.environ.get("TEXTUAI_NATIVE") == "1",
     }
+
+
+@app.post("/api/estimate")
+async def estimate_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    payload: list[tuple[str, bytes]] = []
+    for upload in files:
+        data = await upload.read()
+        payload.append((normalize_text(upload.filename or "document.txt"), data))
+    return await anyio.to_thread.run_sync(estimate_batch, payload)
+
+
+@app.post("/api/cover-preview")
+async def cover_preview(req: CoverPreviewRequest) -> dict[str, Any]:
+    def _build() -> dict[str, Any]:
+        png = generate_minimal_cover(
+            title=req.title or "Untitled",
+            author=req.author or "",
+            theme="light" if req.theme == "light" else "dark",
+            accent_index=req.accent_index,
+            output_format="png",
+        )
+        return {
+            "thumbnail_data_url": generate_cover_thumbnail_data_url(png, width=180),
+            "width": 1600,
+            "height": 2560,
+        }
+
+    return await anyio.to_thread.run_sync(_build)
+
+
+@app.get("/api/updates/check")
+async def api_check_updates() -> dict[str, Any]:
+    return await anyio.to_thread.run_sync(check_for_updates, APP_VERSION)
+
+
+@app.post("/api/updates/install")
+async def api_install_update(req: UpdateInstallRequest) -> dict[str, Any]:
+    try:
+        return await anyio.to_thread.run_sync(
+            lambda: download_and_install_update(
+                req.download_url,
+                req.sha256,
+                relaunch=req.relaunch,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Update failed: {exc}") from exc
 
 
 @app.get("/api/models")
@@ -222,6 +327,11 @@ async def convert_single(
     ocr_mode: str = Form("auto"),
     preserve_structure: bool = Form(True),
     mlx_polish: bool = Form(False),
+    rename_mode: str = Form("off"),
+    rename_template: str = Form("{Author} - {Title}"),
+    custom_filename: str = Form(""),
+    auto_cover: str = Form("off"),
+    cover_theme: str = Form("dark"),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = file.filename or "document.txt"
@@ -235,6 +345,11 @@ async def convert_single(
             ocr_mode,
             preserve_structure,
             mlx_polish,
+            rename_mode,
+            rename_template,
+            custom_filename,
+            auto_cover,
+            cover_theme,
         )
         return record.to_response()
     except ValueError as exc:
@@ -251,36 +366,76 @@ async def convert_batch(
     ocr_mode: str = Form("auto"),
     preserve_structure: bool = Form(True),
     mlx_polish: bool = Form(False),
+    rename_mode: str = Form("off"),
+    rename_template: str = Form("{Author} - {Title}"),
+    custom_filenames_json: str = Form("{}"),
+    auto_cover: str = Form("off"),
+    cover_theme: str = Form("dark"),
 ) -> dict[str, Any]:
+    """Memory-safe unlimited streaming batch conversion with adaptive Apple Silicon concurrency."""
     t0 = time.perf_counter()
+    try:
+        custom_map: dict[str, str] = json.loads(custom_filenames_json or "{}")
+        if not isinstance(custom_map, dict):
+            custom_map = {}
+    except Exception:
+        custom_map = {}
+
+    workers = recommended_workers(ocr_mode.lower())
+    chunk_size = max(1, workers * 2)
     results: list[dict[str, Any]] = []
-    for upload in files:
-        raw = await upload.read()
-        filename = upload.filename or "document.txt"
+
+    def _process_one(item: tuple[str, bytes]) -> dict[str, Any]:
+        fname, data = item
         try:
-            record = await anyio.to_thread.run_sync(
-                _run_conversion_sync,
-                raw,
-                filename,
+            inline_name = str(custom_map.get(fname, "") or "")
+            record = _run_conversion_sync(
+                data,
+                fname,
                 output_format,
                 clean_book_text,
                 ocr_mode,
                 preserve_structure,
                 mlx_polish,
+                rename_mode,
+                rename_template,
+                inline_name,
+                auto_cover,
+                cover_theme,
             )
-            item = record.to_response()
-            item["ok"] = True
-            results.append(item)
+            res = record.to_response()
+            res["ok"] = True
+            return res
         except Exception as exc:
-            results.append(
-                {
-                    "ok": False,
-                    "filename": normalize_text(filename),
-                    "error": str(exc),
-                }
-            )
+            return {
+                "ok": False,
+                "filename": normalize_text(fname),
+                "error": str(exc),
+            }
+
+    # Stream through arbitrarily large queues in bounded memory chunks.
+    for start in range(0, len(files), chunk_size):
+        slice_uploads = files[start : start + chunk_size]
+        chunk_data: list[tuple[str, bytes]] = []
+        for upload in slice_uploads:
+            raw = await upload.read()
+            chunk_data.append((normalize_text(upload.filename or "document.txt"), raw))
+
+        def _run_chunk(items: list[tuple[str, bytes]]) -> list[dict[str, Any]]:
+            if workers <= 1 or len(items) <= 1:
+                return [_process_one(it) for it in items]
+            with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+                return list(pool.map(_process_one, items))
+
+        chunk_results = await anyio.to_thread.run_sync(_run_chunk, chunk_data)
+        results.extend(chunk_results)
+        chunk_data.clear()
+        gc.collect()
+
     return {
         "batch_id": uuid.uuid4().hex[:10],
+        "workers_used": workers,
+        "count": len(results),
         "results": results,
         "total_duration_ms": int(round((time.perf_counter() - t0) * 1000)),
     }

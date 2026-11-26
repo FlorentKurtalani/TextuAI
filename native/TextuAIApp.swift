@@ -419,6 +419,12 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        let checkForUpdatesItem = appMenu.addItem(
+            withTitle: "Check for Updates…",
+            action: #selector(handleCheckForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        checkForUpdatesItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide TextuAI",
@@ -493,12 +499,33 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
+        // Help Menu
+        let helpMenuItem = NSMenuItem()
+        let helpMenu = NSMenu(title: "Help")
+        let quickGuideItem = helpMenu.addItem(
+            withTitle: "Quick Guide",
+            action: #selector(handleQuickGuide(_:)),
+            keyEquivalent: "?"
+        )
+        quickGuideItem.target = self
+        helpMenuItem.submenu = helpMenu
+        mainMenu.addItem(helpMenuItem)
+
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+        NSApp.helpMenu = helpMenu
     }
 
     @objc private func handleOpenCommand(_ sender: Any?) {
         webView?.evaluateJavaScript("window.TextuAI?.triggerOpenDialog?.();", completionHandler: nil)
+    }
+
+    @objc private func handleCheckForUpdates(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.TextuAI?.checkForUpdates?.();", completionHandler: nil)
+    }
+
+    @objc private func handleQuickGuide(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.TextuAI?.openQuickGuide?.();", completionHandler: nil)
     }
 
     // MARK: - WKUIDelegate (Native NSOpenPanel for <input type="file">)

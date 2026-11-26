@@ -19,13 +19,13 @@ mkdir -p "${DIST_DIR}"
 STAGE_DIR="$(mktemp -d /tmp/textuai_dmg_stage.XXXXXX)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
-echo "==> Staging TextuAI-AppleSilicon.dmg (Volume: TextuAI 1.0)..."
+echo "==> Staging TextuAI-AppleSilicon.dmg (Volume: TextuAI 1.1)..."
 cp -a "${APP_BUNDLE}" "${STAGE_DIR}/TextuAI.app"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
 cat > "${STAGE_DIR}/LEXO_PARA_INSTALIMIT.txt" <<'EOF'
 ======================================================================
-TextuAI 1.0 — Studio Lokale e Dokumenteve & AI OCR për Apple Silicon
+TextuAI 1.1 — Studio Lokale e Dokumenteve & AI OCR për Apple Silicon
 Vibe coded by Florent Kurtalani · Built with Antigravity
 ======================================================================
 
@@ -81,7 +81,7 @@ EOF
 rm -f "${DMG_PATH}"
 echo "==> Creating compressed UDZO disk image ${DMG_PATH}..."
 /usr/bin/hdiutil create \
-    -volname "TextuAI 1.0" \
+    -volname "TextuAI 1.1" \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \
@@ -92,7 +92,7 @@ DMG_SIZE="$(du -sh "${DMG_PATH}" | awk '{print $1}')"
 DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 echo ""
 echo "============================================"
-echo "  Shareable DMG ready (TextuAI 1.0)"
+echo "  Shareable DMG ready (TextuAI 1.1)"
 echo "============================================"
 echo "  Path    : ${DMG_PATH}"
 echo "  Size    : ${DMG_SIZE}"

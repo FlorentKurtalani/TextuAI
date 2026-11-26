@@ -1,5 +1,5 @@
 /* ==========================================================================
-   TextuAI — Studio Controller (Zero-dependency ES2022 SPA)
+   TextuAI v1.1.0 — Studio Controller (Zero-dependency ES2022 SPA)
    ========================================================================== */
 
 (function () {
@@ -8,31 +8,87 @@
   const i18n = window.TextuI18n;
   const THEME_STORAGE_KEY = "textuai.theme";
   const FORMAT_STORAGE_KEY = "textuai.outputFormat";
+  const RENAME_MODE_KEY = "textuai.renameMode";
+  const RENAME_TEMPLATE_KEY = "textuai.renameTemplate";
+  const AUTO_COVER_KEY = "textuai.autoCover";
+  const AUTO_COVER_MODE_KEY = "textuai.autoCoverMode";
+  const COVER_THEME_KEY = "textuai.coverTheme";
+  const GUIDE_SEEN_KEY = "textuai.guideSeen.v110";
 
   const SUPPORTED_EXTENSIONS = new Set([
     "pdf", "epub", "mobi", "azw3", "rtf", "txt", "md", "markdown", "fdx",
     "png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "webp"
   ]);
 
+  const GUIDE_STEPS = [
+    {
+      titleKey: "guide.step1.title",
+      descKey: "guide.step1.desc",
+      svg:
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+        '<rect x="4" y="3" width="16" height="18" rx="2.5" />' +
+        '<path d="M8 7.5h8" stroke="#EA7600" stroke-dasharray="2 2" />' +
+        '<path d="M8 11.5h8M8 14.5h6" />' +
+        '<path d="M8 17.5h4" stroke="currentColor" opacity="0.45" />' +
+        "</svg>"
+    },
+    {
+      titleKey: "guide.step2.title",
+      descKey: "guide.step2.desc",
+      svg:
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />' +
+        '<path d="M7.5 12h9" stroke="#EA7600" />' +
+        '<circle cx="12" cy="12" r="2.2" />' +
+        "</svg>"
+    },
+    {
+      titleKey: "guide.step3.title",
+      descKey: "guide.step3.desc",
+      svg:
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 21V5.5Z" />' +
+        '<path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 1V5.5Z" />' +
+        '<path d="M7.5 8h2M14.5 8h2" stroke="#EA7600" />' +
+        "</svg>"
+    }
+  ];
+
   /* ------------------------------------------------------------------------
      Application State
      ------------------------------------------------------------------------ */
   const state = {
     theme: "dark",
-    queue: [],            // [{ id, file, name, size, ext, status, result, error }]
+    queue: [],            // [{ id, file, name, size, ext, status, result, error, customFilename }]
     selectedId: null,
+    editingRenameId: null,
     outputFormat: "md",   // txt | md | pdf | epub | rtf
     cleanBookText: true,
     mlxPolish: false,
     ocrEnabled: true,
     ocrEngine: "mlx",     // mlx | vision
     preserveStructure: true,
+    autoCoverEnabled: false,
+    autoCoverMode: "missing", // missing | always
+    coverTheme: "dark",       // dark | light
+    renameMode: "off",        // off | kindle | custom
+    renameTemplate: "{Author} - {Title}",
     viewMode: "split",    // split | after | before
     isConverting: false,
     health: null,
+    estimate: null,
+    estimating: false,
     models: [],
     activeDownloads: new Map(), // modelId -> { timerId, status, progress, downloaded_mb, total_mb, error }
-    modalOpen: false
+    modalOpen: false,
+    guideOpen: false,
+    guideStep: 0,
+    coverLightboxOpen: false,
+    updateCheck: null,
+    checkingUpdates: false,
+    installingUpdate: false,
+    updateInstallError: null,
+    updateRelaunching: false
   };
 
   let idCounter = 1;
@@ -40,6 +96,8 @@
   let toastTimer = null;
   let copyResetTimer = null;
   let scrollSyncSource = null;
+  let estimateSeq = 0;
+  let estimateAbortController = null;
 
   /* ------------------------------------------------------------------------
      DOM References
@@ -47,6 +105,7 @@
   const dom = {
     langBtns: () => document.querySelectorAll("[data-lang-btn]"),
     themeToggleBtn: document.getElementById("themeToggleBtn"),
+    quickGuideBtn: document.getElementById("quickGuideBtn"),
     mlxStatusBtn: document.getElementById("mlxStatusBtn"),
     mlxStatusDot: document.getElementById("mlxStatusDot"),
     mlxStatusLabel: document.getElementById("mlxStatusLabel"),
@@ -69,11 +128,30 @@
     ocrEngineSubControl: document.getElementById("ocrEngineSubControl"),
     ocrEngineBtns: () => document.querySelectorAll("[data-ocr-engine]"),
     toggleStructure: document.getElementById("toggleStructure"),
+
+    toggleAutoCover: document.getElementById("toggleAutoCover"),
+    autoCoverSubControl: document.getElementById("autoCoverSubControl"),
+    coverModeBtns: () => document.querySelectorAll("[data-cover-mode]"),
+    coverThemeBtns: () => document.querySelectorAll("[data-cover-theme]"),
+
+    renameModeBtns: () => document.querySelectorAll("[data-rename-mode]"),
+    renameTemplateSubControl: document.getElementById("renameTemplateSubControl"),
+    renameTemplateInput: document.getElementById("renameTemplateInput"),
+    renamePresetBtns: () => document.querySelectorAll("[data-rename-preset]"),
+
     convertBtn: document.getElementById("convertBtn"),
     convertSpinner: document.getElementById("convertSpinner"),
     convertBtnLabel: document.getElementById("convertBtnLabel"),
     convertKbd: document.getElementById("convertKbd"),
 
+    estimatorStrip: document.getElementById("estimatorStrip"),
+    estimatorSummary: document.getElementById("estimatorSummary"),
+    estimatorTime: document.getElementById("estimatorTime"),
+    estimatorHwDot: document.getElementById("estimatorHwDot"),
+    estimatorHwText: document.getElementById("estimatorHwText"),
+
+    previewCoverBtn: document.getElementById("previewCoverBtn"),
+    previewCoverImg: document.getElementById("previewCoverImg"),
     previewTitle: document.getElementById("previewTitle"),
     previewLangBadge: document.getElementById("previewLangBadge"),
     previewOcrBadge: document.getElementById("previewOcrBadge"),
@@ -109,6 +187,31 @@
     hardwareInfoText: document.getElementById("hardwareInfoText"),
     modelsList: document.getElementById("modelsList"),
 
+    updateVersionBadge: document.getElementById("updateVersionBadge"),
+    updateStatusText: document.getElementById("updateStatusText"),
+    checkUpdatesBtn: document.getElementById("checkUpdatesBtn"),
+    updateAvailableBox: document.getElementById("updateAvailableBox"),
+    updateNewVersion: document.getElementById("updateNewVersion"),
+    updateReleaseNotes: document.getElementById("updateReleaseNotes"),
+    installUpdateBtn: document.getElementById("installUpdateBtn"),
+
+    quickGuideModal: document.getElementById("quickGuideModal"),
+    guideStepCounter: document.getElementById("guideStepCounter"),
+    guideSkipTopBtn: document.getElementById("guideSkipTopBtn"),
+    guideIllustration: document.getElementById("guideIllustration"),
+    guideStepTitle: document.getElementById("guideStepTitle"),
+    guideStepDesc: document.getElementById("guideStepDesc"),
+    guideDotBtns: () => document.querySelectorAll("[data-guide-step]"),
+    guideSkipBtn: document.getElementById("guideSkipBtn"),
+    guideBackBtn: document.getElementById("guideBackBtn"),
+    guideNextBtn: document.getElementById("guideNextBtn"),
+
+    coverLightboxModal: document.getElementById("coverLightboxModal"),
+    closeCoverLightboxBtn: document.getElementById("closeCoverLightboxBtn"),
+    coverLightboxImg: document.getElementById("coverLightboxImg"),
+    coverLightboxTitle: document.getElementById("coverLightboxTitle"),
+    coverLightboxAuthor: document.getElementById("coverLightboxAuthor"),
+
     toast: document.getElementById("toast"),
     fileInput: document.getElementById("fileInput")
   };
@@ -120,6 +223,12 @@
     const idx = filename.lastIndexOf(".");
     if (idx <= 0) return "";
     return filename.slice(idx + 1).toLowerCase();
+  }
+
+  function stripExtension(filename) {
+    const idx = filename.lastIndexOf(".");
+    if (idx <= 0) return filename;
+    return filename.slice(0, idx);
   }
 
   function formatBadgeLabel(ext) {
@@ -146,6 +255,18 @@
     if (!Number.isFinite(ms) || ms <= 0) return "";
     if (ms < 1000) return `${Math.round(ms)} ms`;
     return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function formatEstimateSeconds(seconds) {
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s <= 0) return "< 1s";
+    if (s < 1) return "< 1s";
+    if (s < 10) return `${s.toFixed(1)}s`;
+    if (s < 60) return `${Math.round(s)}s`;
+    const mins = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    if (rem === 0) return `${mins}m`;
+    return `${mins}m ${String(rem).padStart(2, "0")}s`;
   }
 
   function encodeModelPath(modelId) {
@@ -175,8 +296,12 @@
     return state.ocrEngine === "vision" ? "vision" : "mlx";
   }
 
+  function getCurrentVersion() {
+    return (state.health && state.health.version) ? String(state.health.version) : "1.1.0";
+  }
+
   /* ------------------------------------------------------------------------
-     Theme & Language Management
+     Theme, Language & Persisted Preferences
      ------------------------------------------------------------------------ */
   function setTheme(theme) {
     const next = theme === "light" ? "light" : "dark";
@@ -202,16 +327,38 @@
     setTheme("dark");
   }
 
-  function loadInitialFormat() {
+  function loadInitialPreferences() {
     try {
-      const saved = localStorage.getItem(FORMAT_STORAGE_KEY);
-      if (["txt", "md", "pdf", "epub", "rtf"].includes(saved)) {
-        state.outputFormat = saved;
+      const savedFmt = localStorage.getItem(FORMAT_STORAGE_KEY);
+      if (["txt", "md", "pdf", "epub", "rtf"].includes(savedFmt)) {
+        state.outputFormat = savedFmt;
+      }
+      const savedRenameMode = localStorage.getItem(RENAME_MODE_KEY);
+      if (["off", "kindle", "custom"].includes(savedRenameMode)) {
+        state.renameMode = savedRenameMode;
+      }
+      const savedTemplate = localStorage.getItem(RENAME_TEMPLATE_KEY);
+      if (savedTemplate && savedTemplate.trim()) {
+        state.renameTemplate = savedTemplate;
+      }
+      const savedCover = localStorage.getItem(AUTO_COVER_KEY);
+      if (savedCover === "true") {
+        state.autoCoverEnabled = true;
+      }
+      const savedCoverMode = localStorage.getItem(AUTO_COVER_MODE_KEY);
+      if (savedCoverMode === "missing" || savedCoverMode === "always") {
+        state.autoCoverMode = savedCoverMode;
+      }
+      const savedCoverTheme = localStorage.getItem(COVER_THEME_KEY);
+      if (savedCoverTheme === "dark" || savedCoverTheme === "light") {
+        state.coverTheme = savedCoverTheme;
       }
     } catch (_) {
-      // Ignore
+      // Ignore storage errors
     }
     renderFormatPills();
+    renderRenameControls();
+    renderAutoCoverControls();
   }
 
   function syncLangButtons() {
@@ -230,7 +377,115 @@
   }
 
   /* ------------------------------------------------------------------------
-     Queue & Workspace State Rendering
+     Live Estimator & Hardware Telemetry Strip
+     ------------------------------------------------------------------------ */
+  function renderEstimatorStrip() {
+    if (state.queue.length === 0) {
+      dom.estimatorStrip.classList.add("is-hidden");
+      return;
+    }
+
+    dom.estimatorStrip.classList.remove("is-hidden");
+
+    const est = state.estimate;
+    if (est && Number.isFinite(est.file_count)) {
+      const filesLabel = i18n.tPlural("estimator.file", est.file_count);
+      const pagesLabel = i18n.tPlural("estimator.page", est.total_pages || 0);
+      dom.estimatorSummary.textContent = i18n.t("estimator.breakdown", {
+        files: filesLabel,
+        pages: pagesLabel,
+        digital: est.digital_pages || 0,
+        scanned: est.scanned_pages || 0
+      });
+    } else {
+      dom.estimatorSummary.textContent = i18n.tPlural("estimator.file", state.queue.length);
+    }
+
+    if (state.estimating && !est) {
+      dom.estimatorTime.textContent = i18n.t("estimator.estimating");
+    } else if (est) {
+      const mode = getEffectiveOcrMode();
+      let sec = est.est_seconds_mlx;
+      if (mode === "vision") {
+        sec = est.est_seconds_vision;
+      } else if (mode === "off") {
+        sec = est.est_seconds_off;
+      }
+      dom.estimatorTime.textContent = i18n.t("estimator.estTime", {
+        time: formatEstimateSeconds(sec)
+      });
+    } else {
+      dom.estimatorTime.textContent = "";
+    }
+
+    const hw = (est && est.hardware) ? est.hardware : null;
+    const chip = (hw && hw.chip) || (state.health && state.health.chip) || "Apple Silicon";
+    const freeRam = (hw && Number.isFinite(hw.free_ram_gb))
+      ? hw.free_ram_gb
+      : (state.health && Number.isFinite(state.health.free_memory_gb) ? state.health.free_memory_gb : null);
+    const hwStatus = (hw && hw.status)
+      || (state.health && state.health.hardware_status)
+      || "ready";
+
+    const isLowMem = hwStatus === "low_memory";
+    dom.estimatorHwDot.classList.toggle("is-warn", isLowMem);
+    dom.estimatorHwDot.classList.toggle("is-ready", !isLowMem);
+
+    const hwParts = [chip];
+    if (freeRam !== null) {
+      hwParts.push(i18n.t("estimator.ramFree", { gb: freeRam }));
+    }
+    hwParts.push(i18n.t(isLowMem ? "estimator.lowMemory" : "estimator.ready"));
+    dom.estimatorHwText.textContent = hwParts.join(" · ");
+  }
+
+  async function requestEstimate() {
+    if (estimateAbortController) {
+      estimateAbortController.abort();
+      estimateAbortController = null;
+    }
+
+    const seq = ++estimateSeq;
+
+    if (state.queue.length === 0) {
+      state.estimate = null;
+      state.estimating = false;
+      renderEstimatorStrip();
+      return;
+    }
+
+    state.estimating = true;
+    renderEstimatorStrip();
+
+    const controller = new AbortController();
+    estimateAbortController = controller;
+
+    try {
+      const fd = new FormData();
+      for (const item of state.queue) {
+        fd.append("files", item.file, item.name);
+      }
+      const res = await fetch("/api/estimate", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (seq !== estimateSeq) return;
+      state.estimate = data;
+      state.estimating = false;
+      renderEstimatorStrip();
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== estimateSeq) return;
+      state.estimating = false;
+      renderEstimatorStrip();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Queue & Workspace State Rendering (Unlimited Batch Queue)
      ------------------------------------------------------------------------ */
   function enqueueFiles(fileList) {
     const incoming = Array.from(fileList || []);
@@ -256,7 +511,8 @@
         ext,
         status: "queued",
         result: null,
-        error: null
+        error: null,
+        customFilename: ""
       });
       if (!firstAddedId) firstAddedId = id;
       added += 1;
@@ -271,12 +527,16 @@
         state.selectedId = firstAddedId;
       }
       renderWorkspace();
+      requestEstimate();
     }
   }
 
   function removeFile(id) {
     const idx = state.queue.findIndex((item) => item.id === id);
     if (idx === -1) return;
+    if (state.editingRenameId === id) {
+      state.editingRenameId = null;
+    }
     state.queue.splice(idx, 1);
 
     if (state.selectedId === id) {
@@ -284,13 +544,39 @@
       state.selectedId = next ? next.id : null;
     }
     renderWorkspace();
+    requestEstimate();
   }
 
   function clearQueue() {
     if (state.isConverting) return;
     state.queue = [];
     state.selectedId = null;
+    state.editingRenameId = null;
     renderWorkspace();
+    requestEstimate();
+  }
+
+  function startInlineRename(id) {
+    if (state.isConverting) return;
+    state.editingRenameId = id;
+    renderQueueList();
+  }
+
+  function commitInlineRename(id, rawValue) {
+    const item = state.queue.find((q) => q.id === id);
+    state.editingRenameId = null;
+    if (item) {
+      const cleaned = String(rawValue || "").trim();
+      const origStem = stripExtension(item.name);
+      item.customFilename = (cleaned && cleaned !== origStem && cleaned !== item.name) ? cleaned : "";
+    }
+    renderQueueList();
+    renderPreview();
+  }
+
+  function cancelInlineRename() {
+    state.editingRenameId = null;
+    renderQueueList();
   }
 
   function renderWorkspace() {
@@ -298,8 +584,12 @@
     dom.emptyStage.classList.toggle("is-hidden", hasFiles);
     dom.workspace.classList.toggle("is-hidden", !hasFiles);
 
-    if (!hasFiles) return;
+    if (!hasFiles) {
+      dom.estimatorStrip.classList.add("is-hidden");
+      return;
+    }
 
+    renderEstimatorStrip();
     renderQueueList();
     renderConvertButton();
     renderPreview();
@@ -308,6 +598,7 @@
   function renderQueueList() {
     dom.queueCount.textContent = String(state.queue.length);
     const frag = document.createDocumentFragment();
+    let inputToFocus = null;
 
     for (const item of state.queue) {
       const li = document.createElement("li");
@@ -323,10 +614,65 @@
       const info = document.createElement("div");
       info.className = "queue-item-info";
 
-      const nameEl = document.createElement("span");
-      nameEl.className = "queue-item-name";
-      nameEl.textContent = item.name;
-      nameEl.title = item.name;
+      if (state.editingRenameId === item.id) {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "queue-rename-input";
+        input.value = item.customFilename || stripExtension(item.name);
+        input.placeholder = i18n.t("queue.renamePlaceholder");
+        input.spellcheck = false;
+        input.autocomplete = "off";
+
+        let finalized = false;
+        const finish = (commit) => {
+          if (finalized) return;
+          finalized = true;
+          if (commit) {
+            commitInlineRename(item.id, input.value);
+          } else {
+            cancelInlineRename();
+          }
+        };
+
+        input.addEventListener("click", (e) => e.stopPropagation());
+        input.addEventListener("dblclick", (e) => e.stopPropagation());
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(false);
+          }
+        });
+        input.addEventListener("blur", () => finish(true));
+
+        info.appendChild(input);
+        inputToFocus = input;
+      } else {
+        const nameEl = document.createElement("span");
+        nameEl.className = "queue-item-name";
+        nameEl.textContent = item.name;
+        nameEl.title = item.name;
+        nameEl.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          startInlineRename(item.id);
+        });
+        info.appendChild(nameEl);
+
+        if (item.customFilename) {
+          const customEl = document.createElement("span");
+          customEl.className = "queue-custom-tag";
+          const displayOut = item.customFilename.toLowerCase().endsWith(`.${state.outputFormat}`)
+            ? item.customFilename
+            : `${item.customFilename}.${state.outputFormat}`;
+          customEl.textContent = `→ ${displayOut}`;
+          customEl.title = displayOut;
+          info.appendChild(customEl);
+        }
+      }
 
       const subEl = document.createElement("span");
       subEl.className = "queue-item-sub";
@@ -348,7 +694,6 @@
       }
       subEl.appendChild(statusSpan);
 
-      info.appendChild(nameEl);
       info.appendChild(subEl);
 
       const right = document.createElement("div");
@@ -369,6 +714,20 @@
       }
       right.appendChild(stateIcon);
 
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "queue-rename-btn";
+      renameBtn.title = i18n.t("queue.rename");
+      renameBtn.setAttribute("aria-label", i18n.t("queue.rename"));
+      renameBtn.disabled = state.isConverting;
+      renameBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg>';
+      renameBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        startInlineRename(item.id);
+      });
+      right.appendChild(renameBtn);
+
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "queue-remove-btn";
@@ -388,6 +747,7 @@
       li.appendChild(right);
 
       li.addEventListener("click", () => {
+        if (state.editingRenameId === item.id) return;
         state.selectedId = item.id;
         renderQueueList();
         renderPreview();
@@ -398,6 +758,13 @@
 
     dom.queueList.innerHTML = "";
     dom.queueList.appendChild(frag);
+
+    if (inputToFocus) {
+      requestAnimationFrame(() => {
+        inputToFocus.focus();
+        inputToFocus.select();
+      });
+    }
   }
 
   function renderFormatPills() {
@@ -422,6 +789,39 @@
     });
 
     dom.toggleStructure.checked = state.preserveStructure;
+    renderAutoCoverControls();
+    renderRenameControls();
+  }
+
+  function renderAutoCoverControls() {
+    dom.toggleAutoCover.checked = state.autoCoverEnabled;
+    dom.autoCoverSubControl.classList.toggle("is-hidden", !state.autoCoverEnabled);
+    dom.coverModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-cover-mode") === state.autoCoverMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+    dom.coverThemeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-cover-theme") === state.coverTheme;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+
+  function renderRenameControls() {
+    dom.renameModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-rename-mode") === state.renameMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+    dom.renameTemplateSubControl.classList.toggle("is-hidden", state.renameMode !== "custom");
+    if (document.activeElement !== dom.renameTemplateInput) {
+      dom.renameTemplateInput.value = state.renameTemplate;
+    }
+    dom.renamePresetBtns().forEach((btn) => {
+      const preset = btn.getAttribute("data-rename-preset");
+      btn.classList.toggle("is-active", preset === state.renameTemplate.trim());
+    });
   }
 
   function renderConvertButton() {
@@ -440,7 +840,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Preview Rendering & Line-Level Diff
+     Preview Rendering, Cover Thumbnail Lightbox & Line-Level Diff
      ------------------------------------------------------------------------ */
   function renderViewModeButtons() {
     dom.viewModeBtns().forEach((btn) => {
@@ -450,11 +850,61 @@
     });
   }
 
+  async function ensureFallbackCoverPreview(item) {
+    if (!item || !item.result || item.result.cover_preview_data_url || item.result._coverPreviewRequested) {
+      return;
+    }
+    item.result._coverPreviewRequested = true;
+    const meta = item.result.metadata || {};
+    const title = item.result.detected_title || meta.title || stripExtension(item.name);
+    const author = item.result.detected_author || meta.author || "";
+
+    try {
+      const res = await fetch("/api/cover-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          author,
+          theme: state.coverTheme
+        })
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.thumbnail_data_url) {
+        item.result.cover_preview_data_url = data.thumbnail_data_url;
+        if (state.selectedId === item.id) {
+          dom.previewCoverImg.src = data.thumbnail_data_url;
+          dom.previewCoverBtn.classList.remove("is-hidden");
+        }
+      }
+    } catch (_) {
+      // Non-fatal preview fallback
+    }
+  }
+
+  function openCoverLightbox() {
+    const item = getSelectedItem();
+    if (!item || !item.result || !item.result.cover_preview_data_url) return;
+    const meta = item.result.metadata || {};
+    dom.coverLightboxImg.src = item.result.cover_preview_data_url;
+    dom.coverLightboxTitle.textContent = item.result.detected_title || meta.title || item.result.output_filename || item.name;
+    dom.coverLightboxAuthor.textContent = item.result.detected_author || meta.author || "";
+    state.coverLightboxOpen = true;
+    dom.coverLightboxModal.classList.remove("is-hidden");
+  }
+
+  function closeCoverLightbox() {
+    state.coverLightboxOpen = false;
+    dom.coverLightboxModal.classList.add("is-hidden");
+  }
+
   function renderPreview() {
     const item = getSelectedItem();
     renderViewModeButtons();
 
     if (!item) {
+      dom.previewCoverBtn.classList.add("is-hidden");
       dom.previewTitle.textContent = "—";
       dom.previewLangBadge.classList.add("is-hidden");
       dom.previewOcrBadge.classList.add("is-hidden");
@@ -464,10 +914,32 @@
       return;
     }
 
-    dom.previewTitle.textContent = (item.result && item.result.output_filename)
+    const displayTitle = (item.result && item.result.output_filename)
       ? item.result.output_filename
-      : item.name;
-    dom.previewTitle.title = dom.previewTitle.textContent;
+      : (item.customFilename
+        ? (item.customFilename.toLowerCase().endsWith(`.${state.outputFormat}`)
+          ? item.customFilename
+          : `${item.customFilename}.${state.outputFormat}`)
+        : item.name);
+
+    dom.previewTitle.textContent = displayTitle;
+    dom.previewTitle.title = displayTitle;
+
+    // Cover Thumbnail in Preview Header
+    if (item.status === "done" && item.result && item.result.cover_preview_data_url) {
+      dom.previewCoverImg.src = item.result.cover_preview_data_url;
+      dom.previewCoverBtn.classList.remove("is-hidden");
+    } else if (
+      item.status === "done" &&
+      item.result &&
+      state.autoCoverEnabled &&
+      (item.result.output_format === "epub" || item.result.output_format === "pdf")
+    ) {
+      dom.previewCoverBtn.classList.add("is-hidden");
+      ensureFallbackCoverPreview(item);
+    } else {
+      dom.previewCoverBtn.classList.add("is-hidden");
+    }
 
     const meta = item.result && item.result.metadata ? item.result.metadata : null;
     if (meta && meta.language) {
@@ -504,7 +976,10 @@
     if (item.status !== "done" || !item.result) {
       dom.statsBar.classList.add("is-hidden");
       setPreviewActionsEnabled(false, false);
-      dom.pendingRoute.textContent = `${item.name}  →  .${state.outputFormat}`;
+      const targetHint = item.customFilename
+        ? `${item.customFilename}.${state.outputFormat}`
+        : `.${state.outputFormat}`;
+      dom.pendingRoute.textContent = `${item.name}  →  ${targetHint}`;
       showPreviewStage("pending");
       return;
     }
@@ -606,7 +1081,6 @@
 
     if (m === 0 && n === 0) return rows;
 
-    // Exact LCS for documents up to ~900x900 lines (instant on Apple Silicon)
     if (m * n <= 850000) {
       const dp = new Uint32Array((m + 1) * (n + 1));
       const stride = n + 1;
@@ -650,7 +1124,6 @@
         j++;
       }
     } else {
-      // Fast O(N) lookahead alignment for very large multi-hundred-page books
       let i = 0;
       let j = 0;
       const LOOKAHEAD = 16;
@@ -696,7 +1169,6 @@
       }
     }
 
-    // Compact adjacent del + add pairs into side-by-side modified rows for crisp reading
     const paired = [];
     for (let k = 0; k < rows.length; k++) {
       const cur = rows[k];
@@ -755,7 +1227,6 @@
         leftFrag.appendChild(createDiffLineEl(null, null, "is-pad"));
         rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, "is-add"));
       } else {
-        // Modified pair
         leftFrag.appendChild(createDiffLineEl(row.lNum, row.left, "is-del"));
         rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, "is-add"));
       }
@@ -804,11 +1275,16 @@
     formData.append("ocr_mode", getEffectiveOcrMode());
     formData.append("preserve_structure", String(state.preserveStructure));
     formData.append("mlx_polish", String(state.cleanBookText && state.mlxPolish));
+    formData.append("rename_mode", state.renameMode);
+    formData.append("rename_template", state.renameTemplate || "{Author} - {Title}");
+    formData.append("auto_cover", state.autoCoverEnabled ? state.autoCoverMode : "off");
+    formData.append("cover_theme", state.coverTheme);
   }
 
   async function runConversion() {
     if (state.isConverting || state.queue.length === 0) return;
 
+    state.editingRenameId = null;
     state.isConverting = true;
     const batchItems = state.queue.slice();
     for (const item of batchItems) {
@@ -825,6 +1301,7 @@
         const fd = new FormData();
         fd.append("file", target.file, target.name);
         appendConversionOptions(fd);
+        fd.append("custom_filename", target.customFilename || "");
 
         const res = await fetch("/api/convert", { method: "POST", body: fd });
         const payload = await res.json().catch(() => ({}));
@@ -836,10 +1313,15 @@
         target.error = null;
       } else {
         const fd = new FormData();
+        const customMap = {};
         for (const item of batchItems) {
           fd.append("files", item.file, item.name);
+          if (item.customFilename) {
+            customMap[item.name] = item.customFilename;
+          }
         }
         appendConversionOptions(fd);
+        fd.append("custom_filenames_json", JSON.stringify(customMap));
 
         const res = await fetch("/api/batch", { method: "POST", body: fd });
         const payload = await res.json().catch(() => ({}));
@@ -948,10 +1430,9 @@
   }
 
   /* ------------------------------------------------------------------------
-     Health Check & In-App Model Manager
+     Health Check, Model Manager & Zero-Account Updates
      ------------------------------------------------------------------------ */
   function renderMlxStatusPill() {
-    // Check if any model is actively downloading
     let activeDl = null;
     for (const dl of state.activeDownloads.values()) {
       if (dl.status === "downloading" || dl.status === "starting") {
@@ -986,6 +1467,7 @@
 
   function renderHardwareBar() {
     const h = state.health;
+    dom.updateVersionBadge.textContent = `v${getCurrentVersion()}`;
     if (!h) {
       dom.hardwareInfoText.textContent = `Apple Silicon · ${i18n.t("models.visionReady")}`;
       return;
@@ -1011,6 +1493,10 @@
     }
     renderMlxStatusPill();
     renderHardwareBar();
+    renderUpdateSection();
+    if (state.queue.length > 0) {
+      renderEstimatorStrip();
+    }
   }
 
   function getLocalizedModelDescription(model) {
@@ -1090,7 +1576,6 @@
 
       top.appendChild(meta);
 
-      // Action Button
       const btn = document.createElement("button");
       btn.type = "button";
       if (isDownloading) {
@@ -1119,7 +1604,6 @@
       top.appendChild(btn);
       card.appendChild(top);
 
-      // Live Progress Bar during download
       if (isDownloading) {
         const progWrap = document.createElement("div");
         progWrap.className = "model-progress";
@@ -1173,7 +1657,6 @@
       const data = await res.json();
       state.models = Array.isArray(data) ? data : (Array.isArray(data.models) ? data.models : []);
 
-      // Resume polling for any model already downloading on the backend
       for (const m of state.models) {
         if (m.downloading && !state.activeDownloads.has(m.id)) {
           beginDownloadPolling(m.id, m.size_mb || 0);
@@ -1250,7 +1733,6 @@
         const data = await res.json();
 
         const rawProg = Number(data.progress || 0);
-        // Normalize progress whether backend returns 0..1 or 0..100
         entry.progress = rawProg > 1 ? rawProg / 100 : rawProg;
         entry.downloaded_mb = Number(data.downloaded_mb || 0);
         entry.total_mb = Number(data.total_mb || fallbackTotalMb || 0);
@@ -1307,10 +1789,117 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+     Zero-Account Updates UI
+     ------------------------------------------------------------------------ */
+  function renderUpdateSection() {
+    dom.updateVersionBadge.textContent = `v${getCurrentVersion()}`;
+    dom.checkUpdatesBtn.disabled = state.checkingUpdates || state.installingUpdate;
+    dom.checkUpdatesBtn.textContent = state.checkingUpdates
+      ? i18n.t("updates.checking")
+      : i18n.t("updates.checkBtn");
+
+    dom.updateStatusText.classList.remove("is-ok", "is-accent", "is-err");
+
+    if (state.updateRelaunching) {
+      dom.updateStatusText.textContent = i18n.t("updates.relaunching");
+      dom.updateStatusText.classList.add("is-ok");
+      dom.updateAvailableBox.classList.add("is-hidden");
+      return;
+    }
+
+    if (state.updateInstallError) {
+      dom.updateStatusText.textContent = `${i18n.t("updates.installFailed")}: ${state.updateInstallError}`;
+      dom.updateStatusText.classList.add("is-err");
+    } else if (state.checkingUpdates) {
+      dom.updateStatusText.textContent = i18n.t("updates.checking");
+    } else if (!state.updateCheck) {
+      dom.updateStatusText.textContent = "";
+    } else if (state.updateCheck.status === "up_to_date") {
+      const ver = state.updateCheck.current_version || getCurrentVersion();
+      dom.updateStatusText.textContent = i18n.t("updates.upToDate", { version: ver });
+      dom.updateStatusText.classList.add("is-ok");
+    } else if (state.updateCheck.status === "update_available") {
+      const latest = state.updateCheck.latest_version || "";
+      dom.updateStatusText.textContent = i18n.t("updates.available", { version: latest });
+      dom.updateStatusText.classList.add("is-accent");
+    } else {
+      dom.updateStatusText.textContent = i18n.t("updates.offline");
+    }
+
+    if (state.updateCheck && state.updateCheck.status === "update_available" && !state.updateRelaunching) {
+      dom.updateAvailableBox.classList.remove("is-hidden");
+      dom.updateNewVersion.textContent = `TextuAI v${state.updateCheck.latest_version}`;
+      dom.updateReleaseNotes.textContent = state.updateCheck.notes || "";
+      dom.installUpdateBtn.disabled = state.installingUpdate;
+      dom.installUpdateBtn.textContent = state.installingUpdate
+        ? i18n.t("updates.installing")
+        : i18n.t("updates.downloadInstall");
+    } else {
+      dom.updateAvailableBox.classList.add("is-hidden");
+    }
+  }
+
+  async function checkForUpdates() {
+    if (state.checkingUpdates) return;
+    state.checkingUpdates = true;
+    state.updateInstallError = null;
+    state.updateRelaunching = false;
+    renderUpdateSection();
+
+    try {
+      const res = await fetch("/api/updates/check");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.updateCheck = await res.json();
+    } catch (_) {
+      state.updateCheck = {
+        status: "offline",
+        current_version: getCurrentVersion()
+      };
+    } finally {
+      state.checkingUpdates = false;
+      renderUpdateSection();
+    }
+  }
+
+  async function installAvailableUpdate() {
+    if (state.installingUpdate || !state.updateCheck || state.updateCheck.status !== "update_available") {
+      return;
+    }
+    state.installingUpdate = true;
+    state.updateInstallError = null;
+    renderUpdateSection();
+
+    try {
+      const res = await fetch("/api/updates/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          download_url: state.updateCheck.download_url || "",
+          sha256: state.updateCheck.sha256 || "",
+          relaunch: true
+        })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+      }
+      state.updateRelaunching = true;
+      showToast(i18n.t("updates.relaunching"));
+    } catch (err) {
+      state.updateInstallError = err instanceof Error ? err.message : String(err);
+      showToast(i18n.t("updates.installFailed"));
+    } finally {
+      state.installingUpdate = false;
+      renderUpdateSection();
+    }
+  }
+
   function openModelModal() {
     state.modalOpen = true;
     dom.modelModal.classList.remove("is-hidden");
     dom.modelsList.innerHTML = `<div class="models-loading">${i18n.t("models.loading")}</div>`;
+    renderUpdateSection();
     fetchHealth();
     fetchModels();
   }
@@ -1318,6 +1907,61 @@
   function closeModelModal() {
     state.modalOpen = false;
     dom.modelModal.classList.add("is-hidden");
+  }
+
+  /* ------------------------------------------------------------------------
+     Skippable 3-Step First-Launch Quick Guide
+     ------------------------------------------------------------------------ */
+  function markGuideSeen() {
+    try {
+      localStorage.setItem(GUIDE_SEEN_KEY, "1");
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function renderQuickGuide() {
+    const step = Math.max(0, Math.min(GUIDE_STEPS.length - 1, state.guideStep));
+    const info = GUIDE_STEPS[step];
+
+    dom.guideStepCounter.textContent = `${step + 1} / ${GUIDE_STEPS.length}`;
+    dom.guideIllustration.innerHTML = info.svg;
+    dom.guideStepTitle.textContent = i18n.t(info.titleKey);
+    dom.guideStepDesc.textContent = i18n.t(info.descKey);
+
+    dom.guideDotBtns().forEach((dot) => {
+      const idx = Number(dot.getAttribute("data-guide-step"));
+      dot.classList.toggle("is-active", idx === step);
+    });
+
+    dom.guideBackBtn.disabled = step === 0;
+    dom.guideBackBtn.classList.toggle("is-hidden", step === 0);
+    dom.guideNextBtn.textContent = (step === GUIDE_STEPS.length - 1)
+      ? i18n.t("guide.done")
+      : i18n.t("guide.next");
+  }
+
+  function openQuickGuide(startStep) {
+    state.guideStep = Number.isInteger(startStep) ? startStep : 0;
+    state.guideOpen = true;
+    renderQuickGuide();
+    dom.quickGuideModal.classList.remove("is-hidden");
+  }
+
+  function closeQuickGuide() {
+    state.guideOpen = false;
+    dom.quickGuideModal.classList.add("is-hidden");
+    markGuideSeen();
+  }
+
+  function maybeShowFirstLaunchGuide() {
+    if (window.__TEXTUAI_SKIP_GUIDE) return;
+    try {
+      if (localStorage.getItem(GUIDE_SEEN_KEY)) return;
+    } catch (_) {
+      // Proceed to open guide if storage unavailable
+    }
+    openQuickGuide(0);
   }
 
   /* ------------------------------------------------------------------------
@@ -1398,7 +2042,6 @@
           // Ignore malformed payload
         }
       } else if (typeof entry === "string" && entry.trim()) {
-        // Optional path-based bridge if backend provides /api/read-local
         try {
           const res = await fetch("/api/read-local", {
             method: "POST",
@@ -1430,7 +2073,12 @@
     addFilesFromPaths,
     triggerOpenDialog,
     setNativeMode,
-    openModelManager: openModelModal
+    openModelManager: openModelModal,
+    openQuickGuide: () => openQuickGuide(0),
+    checkForUpdates: () => {
+      openModelModal();
+      checkForUpdates();
+    }
   };
 
   /* ------------------------------------------------------------------------
@@ -1440,10 +2088,22 @@
     window.addEventListener("keydown", (e) => {
       const mod = e.metaKey || e.ctrlKey;
 
-      if (e.key === "Escape" && state.modalOpen) {
-        e.preventDefault();
-        closeModelModal();
-        return;
+      if (e.key === "Escape") {
+        if (state.coverLightboxOpen) {
+          e.preventDefault();
+          closeCoverLightbox();
+          return;
+        }
+        if (state.guideOpen) {
+          e.preventDefault();
+          closeQuickGuide();
+          return;
+        }
+        if (state.modalOpen) {
+          e.preventDefault();
+          closeModelModal();
+          return;
+        }
       }
 
       if (mod && e.key.toLowerCase() === "o") {
@@ -1453,7 +2113,13 @@
       }
 
       if (mod && e.key === "Enter") {
-        if (state.queue.length > 0 && !state.isConverting && !state.modalOpen) {
+        if (
+          state.queue.length > 0 &&
+          !state.isConverting &&
+          !state.modalOpen &&
+          !state.guideOpen &&
+          !state.coverLightboxOpen
+        ) {
           e.preventDefault();
           runConversion();
         }
@@ -1486,13 +2152,18 @@
       syncLangButtons();
       renderMlxStatusPill();
       renderHardwareBar();
+      renderUpdateSection();
       if (state.queue.length > 0) {
+        renderEstimatorStrip();
         renderQueueList();
         renderConvertButton();
         renderPreview();
       }
       if (state.modalOpen) {
         renderModelsList();
+      }
+      if (state.guideOpen) {
+        renderQuickGuide();
       }
     });
 
@@ -1501,11 +2172,51 @@
       setTheme(state.theme === "dark" ? "light" : "dark");
     });
 
-    // MLX Status -> Model Manager modal
+    // Quick Guide (?) button & modal controls
+    dom.quickGuideBtn.addEventListener("click", () => openQuickGuide(0));
+    dom.guideSkipTopBtn.addEventListener("click", closeQuickGuide);
+    dom.guideSkipBtn.addEventListener("click", closeQuickGuide);
+    dom.guideBackBtn.addEventListener("click", () => {
+      if (state.guideStep > 0) {
+        state.guideStep -= 1;
+        renderQuickGuide();
+      }
+    });
+    dom.guideNextBtn.addEventListener("click", () => {
+      if (state.guideStep < GUIDE_STEPS.length - 1) {
+        state.guideStep += 1;
+        renderQuickGuide();
+      } else {
+        closeQuickGuide();
+      }
+    });
+    dom.guideDotBtns().forEach((dot) => {
+      dot.addEventListener("click", () => {
+        const idx = Number(dot.getAttribute("data-guide-step"));
+        if (Number.isInteger(idx)) {
+          state.guideStep = idx;
+          renderQuickGuide();
+        }
+      });
+    });
+    dom.quickGuideModal.addEventListener("click", (e) => {
+      if (e.target === dom.quickGuideModal) closeQuickGuide();
+    });
+
+    // MLX Status -> Model Manager modal + Updates
     dom.mlxStatusBtn.addEventListener("click", openModelModal);
     dom.closeModalBtn.addEventListener("click", closeModelModal);
     dom.modelModal.addEventListener("click", (e) => {
       if (e.target === dom.modelModal) closeModelModal();
+    });
+    dom.checkUpdatesBtn.addEventListener("click", checkForUpdates);
+    dom.installUpdateBtn.addEventListener("click", installAvailableUpdate);
+
+    // Cover Lightbox modal
+    dom.previewCoverBtn.addEventListener("click", openCoverLightbox);
+    dom.closeCoverLightboxBtn.addEventListener("click", closeCoverLightbox);
+    dom.coverLightboxModal.addEventListener("click", (e) => {
+      if (e.target === dom.coverLightboxModal) closeCoverLightbox();
     });
 
     // Empty stage dropzone click & Choose Files
@@ -1544,11 +2255,12 @@
           // Ignore
         }
         renderFormatPills();
+        renderQueueList();
         renderPreview();
       });
     });
 
-    // 3 Clean Toggles + Sub-controls
+    // Core Toggles + Sub-controls
     dom.toggleCleanBook.addEventListener("change", () => {
       state.cleanBookText = dom.toggleCleanBook.checked;
       renderToggleSubControls();
@@ -1561,6 +2273,7 @@
     dom.toggleOcr.addEventListener("change", () => {
       state.ocrEnabled = dom.toggleOcr.checked;
       renderToggleSubControls();
+      renderEstimatorStrip();
     });
 
     dom.ocrEngineBtns().forEach((btn) => {
@@ -1569,12 +2282,98 @@
         if (eng === "mlx" || eng === "vision") {
           state.ocrEngine = eng;
           renderToggleSubControls();
+          renderEstimatorStrip();
         }
       });
     });
 
     dom.toggleStructure.addEventListener("change", () => {
       state.preserveStructure = dom.toggleStructure.checked;
+    });
+
+    // Auto Cover controls
+    dom.toggleAutoCover.addEventListener("change", () => {
+      state.autoCoverEnabled = dom.toggleAutoCover.checked;
+      try {
+        localStorage.setItem(AUTO_COVER_KEY, String(state.autoCoverEnabled));
+      } catch (_) {
+        // Ignore
+      }
+      renderAutoCoverControls();
+    });
+
+    dom.coverModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-cover-mode");
+        if (mode === "missing" || mode === "always") {
+          state.autoCoverMode = mode;
+          try {
+            localStorage.setItem(AUTO_COVER_MODE_KEY, mode);
+          } catch (_) {
+            // Ignore
+          }
+          renderAutoCoverControls();
+        }
+      });
+    });
+
+    dom.coverThemeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const theme = btn.getAttribute("data-cover-theme");
+        if (theme === "dark" || theme === "light") {
+          state.coverTheme = theme;
+          try {
+            localStorage.setItem(COVER_THEME_KEY, theme);
+          } catch (_) {
+            // Ignore
+          }
+          renderAutoCoverControls();
+        }
+      });
+    });
+
+    // Smart Rename controls
+    dom.renameModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-rename-mode");
+        if (mode === "off" || mode === "kindle" || mode === "custom") {
+          state.renameMode = mode;
+          try {
+            localStorage.setItem(RENAME_MODE_KEY, mode);
+          } catch (_) {
+            // Ignore
+          }
+          renderRenameControls();
+        }
+      });
+    });
+
+    dom.renameTemplateInput.addEventListener("input", () => {
+      state.renameTemplate = dom.renameTemplateInput.value;
+      try {
+        localStorage.setItem(RENAME_TEMPLATE_KEY, state.renameTemplate);
+      } catch (_) {
+        // Ignore
+      }
+      dom.renamePresetBtns().forEach((btn) => {
+        const preset = btn.getAttribute("data-rename-preset");
+        btn.classList.toggle("is-active", preset === state.renameTemplate.trim());
+      });
+    });
+
+    dom.renamePresetBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = btn.getAttribute("data-rename-preset");
+        if (!preset) return;
+        state.renameTemplate = preset;
+        dom.renameTemplateInput.value = preset;
+        try {
+          localStorage.setItem(RENAME_TEMPLATE_KEY, preset);
+        } catch (_) {
+          // Ignore
+        }
+        renderRenameControls();
+      });
     });
 
     // Convert button
@@ -1600,15 +2399,17 @@
   function init() {
     applyNativeShellClass();
     loadInitialTheme();
-    loadInitialFormat();
+    loadInitialPreferences();
     i18n.applyDomTranslations(document);
     syncLangButtons();
     renderToggleSubControls();
+    renderUpdateSection();
     bindEvents();
     setupDragAndDrop();
     setupSynchronizedScroll();
     setupKeyboardShortcuts();
     fetchHealth();
+    maybeShowFirstLaunchGuide();
   }
 
   if (document.readyState === "loading") {

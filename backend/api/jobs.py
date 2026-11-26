@@ -59,6 +59,10 @@ class JobRecord:
     stats: dict[str, Any]
     metadata: dict[str, Any]
     duration_ms: int
+    detected_author: str = ""
+    detected_title: str = ""
+    smart_filename: str = ""
+    cover_preview_data_url: str | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_response(self) -> dict[str, Any]:
@@ -73,6 +77,10 @@ class JobRecord:
             "stats": self.stats,
             "metadata": self.metadata,
             "duration_ms": self.duration_ms,
+            "detected_author": self.detected_author,
+            "detected_title": self.detected_title,
+            "smart_filename": self.smart_filename,
+            "cover_preview_data_url": self.cover_preview_data_url,
             "created_at": self.created_at,
         }
 
@@ -80,7 +88,7 @@ class JobRecord:
 class JobStore:
     """Thread-safe bounded store of recent conversion jobs."""
 
-    def __init__(self, max_jobs: int = 250) -> None:
+    def __init__(self, max_jobs: int = 1000) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, JobRecord] = {}
         self._allowed_paths: set[Path] = set()

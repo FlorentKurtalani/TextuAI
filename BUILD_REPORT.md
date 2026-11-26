@@ -129,5 +129,25 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **SHA-256:** `d015bb70508b1b056e4f4cf9b9df4de5bcfea03a9e00de59dd622a9d22a7b619`
   - **UI & About Polish (`v1.0.1`):** Removed bottom footer credit from main web UI; placed Ogilvy description in `Contents/Resources/Credits.rtf` and single-occurrence credit (`Vibe coded by Florent Kurtalani · Built with Antigravity`) in `Info.plist` `NSHumanReadableCopyright`.
 
+---
+
+## 9. TextuAI v1.1.0 Release (`feat/v1.1.0` → `main`, tag `v1.1.0`)
+
+- **5 New High-Utility Features (Zero Bloat):**
+  1. **AI Smart Rename (`backend/metadata/rename.py`):** Deterministic metadata + opening-page Author/Title detection (with optional local MLX fallback for messy filenames like `scan_042.pdf`), `Rename for Kindle` (`Author Name - Book Title` + EPUB OPF `dc:creator`/`file-as`/`dc:title`), `Custom Rename` tokens (`{Author} - {Title}`, `{Title} ({Author})`), and inline per-file queue rename preserving `ë/ç/Ë/Ç`.
+  2. **Minimalist Swiss/Braun Auto-Cover (`backend/metadata/cover.py`):** Generates `1600×2560` editorial Obsidian (`#0B0B0D`) / Porcelain (`#F5F5F7`) covers with a single 5-color brand accent bar, uppercase tracked author, centered Georgia Bold title (verified Albanian `ë/ç/Ë/Ç` glyphs), EPUB3 `cover-image` + OPF metadata embedding, optional PDF cover page, and live studio thumbnail preview.
+  3. **Unlimited Streaming Batch Queue + Live Estimator (`backend/estimator.py`, `backend/api/main.py`):** Streams arbitrarily large queues (verified 16-file batch) with adaptive worker concurrency (`recommended_workers`: 1 for MLX GPU, up to 4 for digital/Vision based on cores & free RAM) and live tabular monospace estimator strip (`/api/estimate`) recalculating instantly on Vision ↔ MLX toggle.
+  4. **Skippable 3-Step Quick Guide (`frontend/` + macOS `Help → Quick Guide`):** First-launch persisted (`localStorage`), prominent `Skip` on every card, re-openable via `?` icon or native macOS Help menu.
+  5. **Zero-Account Check for Updates (`backend/updater.py` + `native/generate_update_manifest.sh` + macOS `TextuAI → Check for Updates…`):** Fetches configurable `latest.json`, verifies semantic version & SHA-256 checksum, atomically installs `.dmg`/`.zip` with rollback protection, strips quarantine (`xattr -cr`), and relaunches.
+- **Automated & Visual Verification:**
+  - Full `pytest` suite: **58 passed, 0 failed** (`8.95s`) including `tests/test_v110.py` (9 tests covering Smart Rename, 1600×2560 covers, 16-file streaming batch + estimator, and local mock HTTP update server + SHA-256 tamper rejection).
+  - Live `WKWebView` visual QA (EN Dark + SQ Light): verified Quick Guide + Skip persistence, Live Estimator strip, Kindle rename from `scan_042.pdf`, cover thumbnail preview, crisp updated copy, `0` console errors, zero footer credit, and updated `Credits.rtf`.
+- **Final `v1.1.0` Artifacts & Google Drive Sync:**
+  - **DMG Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg` (`487 MB`, `510,575,081` bytes, Volume `TextuAI 1.1`, mount-verified)
+  - **DMG SHA-256:** `6b44c3a4a18034b740479b0c219a1e77b4bdb7cb81424b3d49cd410abfe4e3b0`
+  - **Update Manifest:** `/Users/florent/Desktop/TextuAI/dist/latest.json`
+  - **Google Drive Sync:** Copied byte-for-byte (`510,575,081` bytes) to `~/Library/CloudStorage/GoogleDrive-florentkurtalani@gmail.com/My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
