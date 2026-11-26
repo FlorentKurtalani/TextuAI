@@ -100,8 +100,8 @@ p.lead {
 </style>
 </head>
 <body>
-<p class="lead">Drop any messy PDF, scan, or ebook. Walk away with pure, readable text.</p>
-<p>TextuAI strips away page numbers, running headers, broken line wraps, and rigid margins&#8212;turning stubborn files into clean Markdown, Kindle-ready EPUBs with pop-up footnotes, and structured documents. Powered entirely by local Apple Silicon AI. Nothing ever leaves your Mac.</p>
+<p class="lead">Local document conversion and OCR for Apple Silicon.</p>
+<p>Extracts clean, reflowable text from PDFs, scans, ebooks, and scripts&#8212;removing headers, page numbers, broken line wraps, and fixed margins while isolating footnotes and structure. Runs entirely on-device via Apple MLX and Vision. Zero cloud uploads.</p>
 </body>
 </html>
 CREDITS_EOF
@@ -240,9 +240,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

@@ -236,6 +236,9 @@ hr {{
 
         doc = pymupdf.open(str(tmp_pdf))
         try:
+            if ir.cover_bytes:
+                cover_page = doc.new_page(pno=0, width=mediabox.width, height=mediabox.height)
+                cover_page.insert_image(mediabox, stream=ir.cover_bytes, keep_proportion=False)
             doc.set_metadata(
                 {
                     "title": title,
@@ -325,8 +328,18 @@ def _split_epub_chapters(
     return result
 
 
+def _author_file_as(author: str) -> str:
+    cleaned = normalize_text(author).strip()
+    if not cleaned or "," in cleaned:
+        return cleaned
+    parts = cleaned.split()
+    if len(parts) >= 2:
+        return f"{parts[-1]}, {' '.join(parts[:-1])}"
+    return cleaned
+
+
 def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) -> Path:
-    """Export a Kindle-ready zero-margin reflowable EPUB3 with clickable TOC and pop-up footnotes."""
+    """Export a Kindle-ready zero-margin reflowable EPUB3 with clickable TOC, cover, and pop-up footnotes."""
     title = _resolve_doc_title(ir)
     lang = "sq" if ir.metadata.language in ("sq", "bilingual") else "en"
 
@@ -335,7 +348,16 @@ def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) ->
     book.set_title(title)
     book.set_language(lang)
     if ir.metadata.author.strip():
-        book.add_author(normalize_text(ir.metadata.author.strip()))
+        author_clean = normalize_text(ir.metadata.author.strip())
+        file_as = _author_file_as(author_clean)
+        book.add_author(author_clean, file_as=file_as, uid="creator")
+        book.add_metadata(None, "meta", file_as, {"refines": "#creator", "property": "file-as"})
+
+    has_cover = False
+    if ir.cover_bytes:
+        ext = "jpg" if "jpeg" in (ir.cover_mime or "").lower() else "png"
+        book.set_cover(f"images/cover.{ext}", ir.cover_bytes, create_page=True)
+        has_cover = True
 
     # Zero fixed PDF margins, zero fixed widths, reflowable e-reader typography.
     stylesheet_text = f"""html, body {{
@@ -496,7 +518,12 @@ a.footnote-backref {{
     book.toc = tuple(toc_entries)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
-    book.spine = ["nav", *epub_chapters]
+    spine_items: list[object] = []
+    if has_cover:
+        spine_items.append("cover")
+    spine_items.append("nav")
+    spine_items.extend(epub_chapters)
+    book.spine = spine_items
 
     epub.write_epub(str(output_path), book, {})
     return output_path

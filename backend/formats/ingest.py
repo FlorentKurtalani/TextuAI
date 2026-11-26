@@ -217,6 +217,14 @@ def _parse_epub(path: Path) -> DocumentIR:
         ch_blocks, _ = _html_to_blocks(html_str)
         all_blocks.extend(ch_blocks)
 
+    has_existing_cover = any(
+        item.get_type() == ebooklib.ITEM_COVER
+        or "cover" in str(getattr(item, "id", "")).lower()
+        or "cover-image" in str(getattr(item, "properties", "")).lower()
+        for item in book.get_items()
+        if item.get_type() in (ebooklib.ITEM_COVER, ebooklib.ITEM_IMAGE)
+    )
+
     ir = DocumentIR(
         metadata=DocumentMetadata(
             title=title,
@@ -225,6 +233,7 @@ def _parse_epub(path: Path) -> DocumentIR:
             source_filename=path.name,
         ),
         blocks=all_blocks,
+        has_existing_cover=has_existing_cover,
     )
     ir.refresh_language()
     ir.snapshot_raw()

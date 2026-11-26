@@ -37,6 +37,15 @@
           </svg>
         </button>
 
+        <!-- Quick Guide (?) Hairline Pill -->
+        <button type="button" class="hairline-pill icon-pill" id="quickGuideBtn" aria-label="Quick Guide" aria-haspopup="dialog" data-i18n-title="guide.openTooltip">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.25" />
+            <path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.6-2.4 2.1-2.4 3.4" />
+            <circle cx="12" cy="16.9" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+
         <!-- MLX Status Pill (Opens Model Manager) -->
         <button type="button" class="hairline-pill status-pill" id="mlxStatusBtn" aria-haspopup="dialog">
           <span class="status-dot is-muted" id="mlxStatusDot" aria-hidden="true"></span>
@@ -58,8 +67,8 @@
               <path d="M18 16.5h7M18 20.5h7M18 24.5h4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
             </svg>
           </div>
-          <h1 class="dropzone-title" data-i18n="empty.title">Drop books, PDFs, scripts, or scans</h1>
-          <p class="dropzone-subtitle" data-i18n="empty.subtitle">Clean book text, run local Apple Silicon OCR, and convert between studio formats.</p>
+          <h1 class="dropzone-title" data-i18n="empty.title">Drop documents, scans, or ebooks</h1>
+          <p class="dropzone-subtitle" data-i18n="empty.subtitle">Remove headers, page numbers, and fixed margins. Convert locally on Apple Silicon.</p>
           <div class="dropzone-actions">
             <button type="button" class="btn-primary btn-choose" id="emptyChooseBtn">
               <span data-i18n="empty.chooseFiles">Choose Files</span>
@@ -72,7 +81,7 @@
 
       <!-- Active Workspace (Clean 2-Pane Studio) -->
       <section class="workspace is-hidden" id="workspace" aria-label="Conversion Studio">
-        <!-- Left Pane (~340px fixed) -->
+        <!-- Left Pane (~344px fixed) -->
         <aside class="sidebar">
           <div class="sidebar-section queue-section">
             <div class="section-header">
@@ -94,94 +103,162 @@
             <ul class="queue-list" id="queueList" role="listbox" aria-label="File queue"></ul>
           </div>
 
-          <!-- Controls Dock -->
+          <!-- Controls Dock (Scrollable Controls + Always-Pinned Convert CTA) -->
           <div class="controls-dock">
-            <!-- Output Format (Strictly 5 Pills) -->
-            <div class="control-block">
-              <span class="control-label" data-i18n="controls.outputFormat">Output Format</span>
-              <div class="format-pills" id="formatPills" role="radiogroup" aria-label="Output format">
-                <button type="button" class="format-pill" data-format="txt" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-txt" aria-hidden="true"></span><span>TXT</span></button>
-                <button type="button" class="format-pill is-active" data-format="md" role="radio" aria-checked="true"><span class="fmt-dot fmt-dot-md" aria-hidden="true"></span><span>MD</span></button>
-                <button type="button" class="format-pill" data-format="pdf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-pdf" aria-hidden="true"></span><span>PDF</span></button>
-                <button type="button" class="format-pill" data-format="epub" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-epub" aria-hidden="true"></span><span>EPUB</span></button>
-                <button type="button" class="format-pill" data-format="rtf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-rtf" aria-hidden="true"></span><span>RTF</span></button>
-              </div>
-            </div>
-
-            <!-- 3 Clean Toggles -->
-            <div class="toggles-group">
-              <!-- Toggle 1: Clean Book Text + Pass 2 Sub-toggle -->
-              <div class="toggle-item">
-                <div class="toggle-row">
-                  <label class="toggle-meta" for="toggleCleanBook">
-                    <span class="toggle-title" data-i18n="controls.cleanBook">Clean Book Text</span>
-                    <span class="toggle-hint" data-i18n="controls.cleanBookHint">Reflow, headers, headings &amp; footnotes</span>
-                  </label>
-                  <label class="switch">
-                    <input type="checkbox" id="toggleCleanBook" checked />
-                    <span class="switch-track"></span>
-                  </label>
+            <div class="controls-scroll">
+              <!-- Output Format (Strictly 5 Pills) -->
+              <div class="control-block">
+                <span class="control-label" data-i18n="controls.outputFormat">Output Format</span>
+                <div class="format-pills" id="formatPills" role="radiogroup" aria-label="Output format">
+                  <button type="button" class="format-pill" data-format="txt" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-txt" aria-hidden="true"></span><span>TXT</span></button>
+                  <button type="button" class="format-pill is-active" data-format="md" role="radio" aria-checked="true"><span class="fmt-dot fmt-dot-md" aria-hidden="true"></span><span>MD</span></button>
+                  <button type="button" class="format-pill" data-format="pdf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-pdf" aria-hidden="true"></span><span>PDF</span></button>
+                  <button type="button" class="format-pill" data-format="epub" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-epub" aria-hidden="true"></span><span>EPUB</span></button>
+                  <button type="button" class="format-pill" data-format="rtf" role="radio" aria-checked="false"><span class="fmt-dot fmt-dot-rtf" aria-hidden="true"></span><span>RTF</span></button>
                 </div>
-                <div class="sub-control" id="polishSubControl">
-                  <div class="sub-row">
-                    <label class="sub-label" for="toggleMlxPolish" data-i18n="controls.pass2Polish">Pass 2 Polish (MLX)</label>
-                    <label class="switch switch-sm">
-                      <input type="checkbox" id="toggleMlxPolish" />
+              </div>
+
+              <!-- Core Studio Toggles -->
+              <div class="toggles-group">
+                <!-- Toggle 1: Clean Book Text + Pass 2 Sub-toggle -->
+                <div class="toggle-item">
+                  <div class="toggle-row">
+                    <label class="toggle-meta" for="toggleCleanBook">
+                      <span class="toggle-title" data-i18n="controls.cleanBook">Clean Book Text</span>
+                      <span class="toggle-hint" data-i18n="controls.cleanBookHint">Reflow, headers, headings &amp; footnotes</span>
+                    </label>
+                    <label class="switch">
+                      <input type="checkbox" id="toggleCleanBook" checked />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="sub-control" id="polishSubControl">
+                    <div class="sub-row">
+                      <label class="sub-label" for="toggleMlxPolish" data-i18n="controls.pass2Polish">Pass 2 Polish (MLX)</label>
+                      <label class="switch switch-sm">
+                        <input type="checkbox" id="toggleMlxPolish" />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Toggle 2: AI OCR (MLX) + Inline 2-way selector -->
+                <div class="toggle-item">
+                  <div class="toggle-row">
+                    <label class="toggle-meta" for="toggleOcr">
+                      <span class="toggle-title" data-i18n="controls.aiOcr">AI OCR (MLX)</span>
+                      <span class="toggle-hint" data-i18n="controls.aiOcrHint">Scans, images &amp; hybrid PDFs</span>
+                    </label>
+                    <label class="switch">
+                      <input type="checkbox" id="toggleOcr" checked />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="sub-control" id="ocrEngineSubControl">
+                    <div class="inline-seg" role="radiogroup" aria-label="OCR Engine">
+                      <button type="button" class="inline-seg-btn is-active" data-ocr-engine="mlx" role="radio" aria-checked="true" data-i18n="controls.deepAi">Deep AI (MLX)</button>
+                      <button type="button" class="inline-seg-btn" data-ocr-engine="vision" role="radio" aria-checked="false" data-i18n="controls.instantVision">Instant (Vision)</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Toggle 3: Preserve Structure -->
+                <div class="toggle-item">
+                  <div class="toggle-row">
+                    <label class="toggle-meta" for="toggleStructure">
+                      <span class="toggle-title" data-i18n="controls.preserveStructure">Preserve Structure</span>
+                      <span class="toggle-hint" data-i18n="controls.preserveStructureHint">Headings, screenplay cues &amp; lists</span>
+                    </label>
+                    <label class="switch">
+                      <input type="checkbox" id="toggleStructure" checked />
                       <span class="switch-track"></span>
                     </label>
                   </div>
                 </div>
-              </div>
 
-              <!-- Toggle 2: AI OCR (MLX) + Inline 2-way selector -->
-              <div class="toggle-item">
-                <div class="toggle-row">
-                  <label class="toggle-meta" for="toggleOcr">
-                    <span class="toggle-title" data-i18n="controls.aiOcr">AI OCR (MLX)</span>
-                    <span class="toggle-hint" data-i18n="controls.aiOcrHint">Scans, images &amp; hybrid PDFs</span>
-                  </label>
-                  <label class="switch">
-                    <input type="checkbox" id="toggleOcr" checked />
-                    <span class="switch-track"></span>
-                  </label>
-                </div>
-                <div class="sub-control" id="ocrEngineSubControl">
-                  <div class="inline-seg" role="radiogroup" aria-label="OCR Engine">
-                    <button type="button" class="inline-seg-btn is-active" data-ocr-engine="mlx" role="radio" aria-checked="true" data-i18n="controls.deepAi">Deep AI (MLX)</button>
-                    <button type="button" class="inline-seg-btn" data-ocr-engine="vision" role="radio" aria-checked="false" data-i18n="controls.instantVision">Instant (Vision)</button>
+                <!-- Toggle 4: Minimalist Swiss/Braun Auto-Cover -->
+                <div class="toggle-item">
+                  <div class="toggle-row">
+                    <label class="toggle-meta" for="toggleAutoCover">
+                      <span class="toggle-title" data-i18n="controls.autoCover">Auto Cover</span>
+                      <span class="toggle-hint" data-i18n="controls.autoCoverHint">EPUB &amp; PDF</span>
+                    </label>
+                    <label class="switch">
+                      <input type="checkbox" id="toggleAutoCover" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="sub-control is-hidden" id="autoCoverSubControl">
+                    <div class="cover-sub-stack">
+                      <div class="inline-seg" role="radiogroup" aria-label="Auto cover mode">
+                        <button type="button" class="inline-seg-btn is-active" data-cover-mode="missing" role="radio" aria-checked="true" data-i18n="controls.coverMissing">Missing</button>
+                        <button type="button" class="inline-seg-btn" data-cover-mode="always" role="radio" aria-checked="false" data-i18n="controls.coverAlways">Always</button>
+                      </div>
+                      <div class="inline-seg" role="radiogroup" aria-label="Cover theme">
+                        <button type="button" class="inline-seg-btn is-active" data-cover-theme="dark" role="radio" aria-checked="true" data-i18n="controls.coverObsidian">Obsidian</button>
+                        <button type="button" class="inline-seg-btn" data-cover-theme="light" role="radio" aria-checked="false" data-i18n="controls.coverPorcelain">Porcelain</button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <!-- Toggle 3: Preserve Structure -->
-              <div class="toggle-item">
-                <div class="toggle-row">
-                  <label class="toggle-meta" for="toggleStructure">
-                    <span class="toggle-title" data-i18n="controls.preserveStructure">Preserve Structure</span>
-                    <span class="toggle-hint" data-i18n="controls.preserveStructureHint">Headings, screenplay cues &amp; lists</span>
-                  </label>
-                  <label class="switch">
-                    <input type="checkbox" id="toggleStructure" checked />
-                    <span class="switch-track"></span>
-                  </label>
+              <!-- Smart Rename Control -->
+              <div class="control-block">
+                <span class="control-label" data-i18n="controls.smartRename">Smart Rename</span>
+                <div class="inline-seg inline-seg-3" id="renameModeGroup" role="radiogroup" aria-label="Smart Rename">
+                  <button type="button" class="inline-seg-btn is-active" data-rename-mode="off" role="radio" aria-checked="true" data-i18n="controls.renameOff">Original</button>
+                  <button type="button" class="inline-seg-btn" data-rename-mode="kindle" role="radio" aria-checked="false" data-i18n="controls.renameKindle">Kindle</button>
+                  <button type="button" class="inline-seg-btn" data-rename-mode="custom" role="radio" aria-checked="false" data-i18n="controls.renameCustom">Custom</button>
+                </div>
+                <div class="sub-control is-hidden" id="renameTemplateSubControl">
+                  <input
+                    type="text"
+                    id="renameTemplateInput"
+                    class="hairline-input mono-input"
+                    value="{Author} - {Title}"
+                    spellcheck="false"
+                    autocomplete="off"
+                    aria-label="Rename template"
+                  />
+                  <div class="preset-chips">
+                    <button type="button" class="preset-chip is-active" data-rename-preset="{Author} - {Title}">{Author} - {Title}</button>
+                    <button type="button" class="preset-chip" data-rename-preset="{Title} ({Author})">{Title} ({Author})</button>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Primary CTA -->
-            <button type="button" class="btn-primary btn-convert" id="convertBtn">
-              <span class="btn-spinner is-hidden" id="convertSpinner" aria-hidden="true"></span>
-              <span class="btn-convert-label" id="convertBtnLabel" data-i18n="controls.convert">Convert</span>
-              <kbd class="kbd kbd-on-accent" id="convertKbd">⌘↵</kbd>
-            </button>
+            <!-- Pinned Primary CTA -->
+            <div class="controls-cta">
+              <button type="button" class="btn-primary btn-convert" id="convertBtn">
+                <span class="btn-spinner is-hidden" id="convertSpinner" aria-hidden="true"></span>
+                <span class="btn-convert-label" id="convertBtnLabel" data-i18n="controls.convert">Convert</span>
+                <kbd class="kbd kbd-on-accent" id="convertKbd">⌘↵</kbd>
+              </button>
+            </div>
           </div>
         </aside>
 
         <!-- Right Pane (Fluid Studio Preview) -->
         <section class="preview-pane" aria-label="Preview">
+          <!-- Live Estimator & Hardware Telemetry Strip -->
+          <div class="estimator-strip is-hidden" id="estimatorStrip" aria-live="polite">
+            <div class="estimator-left" id="estimatorSummary"></div>
+            <div class="estimator-center" id="estimatorTime"></div>
+            <div class="estimator-right">
+              <span class="estimator-hw-dot is-ready" id="estimatorHwDot" aria-hidden="true"></span>
+              <span class="estimator-hw-text" id="estimatorHwText"></span>
+            </div>
+          </div>
+
           <!-- Preview Header Bar -->
           <div class="preview-header">
             <div class="preview-file-meta">
+              <button type="button" class="cover-thumb-btn is-hidden" id="previewCoverBtn" aria-label="Preview cover" data-i18n-title="preview.coverTooltip">
+                <img id="previewCoverImg" class="cover-thumb-img" alt="" width="36" height="58" />
+              </button>
               <h2 class="preview-title" id="previewTitle">—</h2>
               <span class="meta-badge is-hidden" id="previewLangBadge">EN</span>
               <span class="meta-badge meta-badge-subtle is-hidden" id="previewOcrBadge">MLX</span>
@@ -317,8 +394,76 @@
         <div class="models-loading" data-i18n="models.loading">Loading local models…</div>
       </div>
 
+      <!-- Zero-Account Updates Row -->
+      <div class="updates-section">
+        <div class="updates-row" id="updatesRow">
+          <div class="updates-meta">
+            <span class="updates-label" data-i18n="updates.title">Updates</span>
+            <span class="model-tag" id="updateVersionBadge">v1.1.0</span>
+            <span class="updates-status-text" id="updateStatusText"></span>
+          </div>
+          <button type="button" class="hairline-btn" id="checkUpdatesBtn" data-i18n="updates.checkBtn">Check for Updates</button>
+        </div>
+
+        <div class="update-available-box is-hidden" id="updateAvailableBox">
+          <div class="update-available-info">
+            <span class="update-new-version" id="updateNewVersion"></span>
+            <p class="update-release-notes" id="updateReleaseNotes"></p>
+          </div>
+          <button type="button" class="model-action-btn is-primary" id="installUpdateBtn" data-i18n="updates.downloadInstall">Download &amp; Update</button>
+        </div>
+      </div>
+
       <div class="modal-footer">
         <span class="modal-footnote" data-i18n="models.footnote">100% local on Apple Silicon. Models are stored privately on your Mac.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Skippable 3-Step First-Launch Quick Guide Modal -->
+  <div class="modal-backdrop is-hidden" id="quickGuideModal" role="dialog" aria-modal="true" aria-labelledby="guideStepTitle">
+    <div class="modal-panel guide-panel" role="document">
+      <div class="guide-header">
+        <div class="guide-header-left">
+          <span class="guide-step-counter" id="guideStepCounter">1 / 3</span>
+          <span class="guide-header-title" id="quickGuideTitle" data-i18n="guide.title">Quick Guide</span>
+        </div>
+        <button type="button" class="ghost-btn guide-skip-top" id="guideSkipTopBtn" data-i18n="guide.skip">Skip</button>
+      </div>
+
+      <div class="guide-body">
+        <div class="guide-illustration" id="guideIllustration" aria-hidden="true"></div>
+        <h2 class="guide-step-title" id="guideStepTitle"></h2>
+        <p class="guide-step-desc" id="guideStepDesc"></p>
+      </div>
+
+      <div class="guide-footer">
+        <div class="guide-dots" id="guideDots" role="tablist" aria-label="Guide steps">
+          <button type="button" class="guide-dot is-active" data-guide-step="0" aria-label="Step 1"></button>
+          <button type="button" class="guide-dot" data-guide-step="1" aria-label="Step 2"></button>
+          <button type="button" class="guide-dot" data-guide-step="2" aria-label="Step 3"></button>
+        </div>
+        <div class="guide-actions">
+          <button type="button" class="ghost-btn" id="guideSkipBtn" data-i18n="guide.skip">Skip</button>
+          <button type="button" class="hairline-btn" id="guideBackBtn" data-i18n="guide.back">Back</button>
+          <button type="button" class="btn-primary guide-next-btn" id="guideNextBtn" data-i18n="guide.next">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cover Thumbnail Lightbox Modal -->
+  <div class="modal-backdrop is-hidden" id="coverLightboxModal" role="dialog" aria-modal="true" aria-labelledby="coverLightboxTitle">
+    <div class="cover-lightbox-panel" role="document">
+      <button type="button" class="icon-close-btn cover-lightbox-close" id="closeCoverLightboxBtn" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+      <img id="coverLightboxImg" class="cover-lightbox-img" alt="" />
+      <div class="cover-lightbox-caption">
+        <span class="cover-lightbox-title" id="coverLightboxTitle"></span>
+        <span class="cover-lightbox-author" id="coverLightboxAuthor"></span>
       </div>
     </div>
   </div>

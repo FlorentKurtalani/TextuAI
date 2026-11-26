@@ -174,6 +174,9 @@ class DocumentIR:
     blocks: list[TextBlock] = field(default_factory=list)
     footnotes: list[Footnote] = field(default_factory=list)
     page_separator_ys: dict[int, list[float]] = field(default_factory=dict)
+    cover_bytes: bytes | None = None
+    cover_mime: str = "image/png"
+    has_existing_cover: bool = False
     raw_markdown: str = ""
     clean_stats: CleanStats = field(default_factory=CleanStats)
 
