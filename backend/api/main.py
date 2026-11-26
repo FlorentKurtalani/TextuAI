@@ -28,7 +28,7 @@ from backend.formats import (
 from backend.ir import normalize_text
 from backend.ocr import is_vision_available, make_ocr_callback, model_manager
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 

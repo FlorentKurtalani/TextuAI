@@ -121,11 +121,13 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - Model Manager: **PASS** — cleanly reports `GLM-OCR 0.9B (4-bit)` (`status=not_downloaded`) ready for 1-click download.
   - Out-of-the-box Conversions: **PASS** — `PDF → EPUB` (`23 ms`, `5 headings`, `4 footnotes isolated`, `3 cross-page joins`), `EPUB → MD` (`4 ms`), `FDX → RTF` (`309 ms`), and `Scanned PDF → TXT` auto-fallback to Apple Vision (`342 ms`, `ocr_pages=1`, `ocr_embedded_images=1`).
   - Teardown: **PASS** — clean shutdown, unmounted DMG, all `/tmp/TextuAI_Clean*` cleaned.
-- **Final Shareable Installer Package:**
-  - **Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg`
+- **Final Shareable Installer Package (`v1.0.1`):**
+  - **Local Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg`
+  - **Google Drive Sync Path:** `~/Library/CloudStorage/GoogleDrive-florentkurtalani@gmail.com/My Drive/vibe-apps/TextuAI-AppleSilicon.dmg` (exact byte match: `506,849,222` bytes)
   - **Volume:** `TextuAI 1.0` (`TextuAI.app`, `Applications` symlink, `LEXO_PARA_INSTALIMIT.txt` SQ+EN)
-  - **Size:** `486 MB`
-  - **SHA-256:** `4bd94453381d920b631bcc4efbed0d1cb4a1d77d1ff757127716941a9aa708e5`
+  - **Size:** `483 MB`
+  - **SHA-256:** `d015bb70508b1b056e4f4cf9b9df4de5bcfea03a9e00de59dd622a9d22a7b619`
+  - **UI & About Polish (`v1.0.1`):** Removed bottom footer credit from main web UI; placed Ogilvy description in `Contents/Resources/Credits.rtf` and single-occurrence credit (`Vibe coded by Florent Kurtalani · Built with Antigravity`) in `Info.plist` `NSHumanReadableCopyright`.
 
 
 

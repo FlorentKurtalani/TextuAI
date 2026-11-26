@@ -414,12 +414,11 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         // App Menu (TextuAI)
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "TextuAI")
-        let aboutItem = appMenu.addItem(
+        appMenu.addItem(
             withTitle: "About TextuAI",
-            action: #selector(showAboutPanel(_:)),
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
-        aboutItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide TextuAI",
@@ -496,22 +495,6 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
-    }
-
-    @objc private func showAboutPanel(_ sender: Any?) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        let credits = NSAttributedString(
-            string: "Vibe coded by Florent Kurtalani · Built with Antigravity",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: secondaryTextColor,
-                .paragraphStyle: style,
-            ]
-        )
-        NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: credits,
-        ])
     }
 
     @objc private func handleOpenCommand(_ sender: Any?) {

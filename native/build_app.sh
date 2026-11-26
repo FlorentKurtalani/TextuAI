@@ -72,6 +72,42 @@ cp "${APP_BIN}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp "${ICON_PATH}" "${RESOURCES_DIR}/AppIcon.icns"
 
+# Generate crisp centered About TextuAI description (Credits.rtf — zero credit duplication;
+# author credit appears ONCE ONLY in Info.plist NSHumanReadableCopyright at bottom of About panel).
+CREDITS_HTML="$(mktemp /tmp/textuai_credits.XXXXXX.html)"
+cat > "${CREDITS_HTML}" <<'CREDITS_EOF'
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+body {
+    font-family: -apple-system, "Helvetica Neue", Helvetica, sans-serif;
+    font-size: 11px;
+    line-height: 1.48;
+    color: #7A7A80;
+    text-align: center;
+    margin: 0;
+    padding: 0;
+}
+p {
+    margin: 0 0 10px 0;
+}
+p.lead {
+    font-weight: 500;
+    color: #9A9AA0;
+}
+</style>
+</head>
+<body>
+<p class="lead">Drop any messy PDF, scan, or ebook. Walk away with pure, readable text.</p>
+<p>TextuAI strips away page numbers, running headers, broken line wraps, and rigid margins&#8212;turning stubborn files into clean Markdown, Kindle-ready EPUBs with pop-up footnotes, and structured documents. Powered entirely by local Apple Silicon AI. Nothing ever leaves your Mac.</p>
+</body>
+</html>
+CREDITS_EOF
+/usr/bin/textutil -convert rtf -output "${RESOURCES_DIR}/Credits.rtf" "${CREDITS_HTML}"
+rm -f "${CREDITS_HTML}"
+
 if [ -x "${VISION_BIN}" ]; then
     cp "${VISION_BIN}" "${RESOURCES_DIR}/vision_ocr"
     chmod +x "${RESOURCES_DIR}/vision_ocr"
@@ -204,9 +240,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.0.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

@@ -11,7 +11,6 @@
   --duration: 180ms;
 
   --topbar-height: 52px;
-  --footer-height: 28px;
   --sidebar-width: 344px;
 
   /* Default: Braun / Apple 2030 Obsidian Studio (Dark) */
@@ -1648,7 +1647,7 @@ html[data-theme="light"] .icon-moon { display: none; }
 }
 
 /* ==========================================================================
-   Braun / Apple 2030 Typography Precision & Subtle Author Signature Footer
+   Braun / Apple 2030 Typography Precision
    ========================================================================== */
 
 h1, h2, h3, .dropzone-title, .preview-title, .modal-title {
@@ -1662,28 +1661,4 @@ h1, h2, h3, .dropzone-title, .preview-title, .modal-title {
 .queue-item-meta,
 .progress-meta {
   font-variant-numeric: tabular-nums;
-}
-
-.studio-footer {
-  height: var(--footer-height);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 20px;
-  border-top: 1px solid var(--border-hairline);
-  background-color: var(--bg-canvas);
-  user-select: none;
-  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
-}
-
-.studio-credit {
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.005em;
-  color: #8E8E93;
-}
-
-.toast {
-  bottom: 42px;
 }
