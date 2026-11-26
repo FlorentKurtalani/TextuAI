@@ -9,7 +9,7 @@ from pathlib import Path
 
 from backend.ir import normalize_text
 
-VISION_TIMEOUT_SECONDS = 30
+VISION_TIMEOUT_SECONDS = 90
 
 
 def get_vision_binary_path() -> Path | None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a clean shareable Apple Silicon macOS disk image:
+# Build the final shareable Apple Silicon macOS disk image:
 # ~/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -19,50 +19,69 @@ mkdir -p "${DIST_DIR}"
 STAGE_DIR="$(mktemp -d /tmp/textuai_dmg_stage.XXXXXX)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
-echo "==> Staging TextuAI-AppleSilicon.dmg..."
+echo "==> Staging TextuAI-AppleSilicon.dmg (Volume: TextuAI 1.0)..."
 cp -a "${APP_BUNDLE}" "${STAGE_DIR}/TextuAI.app"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
-cat > "${STAGE_DIR}/README_SHARE.txt" <<'EOF'
-TextuAI — Vibe coded by Florent Kurtalani · Built with Antigravity
-100% Local Document Studio & Apple Silicon AI OCR (M1–M6)
+cat > "${STAGE_DIR}/LEXO_PARA_INSTALIMIT.txt" <<'EOF'
+======================================================================
+TextuAI 1.0 — Studio Lokale e Dokumenteve & AI OCR për Apple Silicon
+Vibe coded by Florent Kurtalani · Built with Antigravity
+======================================================================
 
-====================================================================
-ENGLISH — How to Install & Open (First Launch Only)
-====================================================================
-1. Drag TextuAI.app into the Applications folder inside this disk image.
-2. Because this local build is shared directly without an Apple notarization
-   ticket, macOS Gatekeeper asks for a one-time confirmation on first launch:
-   - Open Applications, RIGHT-CLICK (Control-click) TextuAI.app, and choose "Open".
-   - Click "Open" in the confirmation dialog.
-   - If macOS shows "cannot be opened" on newer macOS versions, open:
-     System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
-3. After that one-time step, TextuAI launches normally with a single double-click.
-4. For Deep AI OCR (Apple MLX), click the top-right status pill inside TextuAI
-   to download GLM-OCR 0.9B (~1.2 GB) locally once. Instant Apple Vision OCR
-   works offline immediately with zero download.
+SHQIP — Udhëzues i Shpejtë (4 Hapa)
+----------------------------------------------------------------------
+1. INSTALIMI:
+   Zvarrit "TextuAI.app" brenda dosjes "Applications" në këtë dritare.
 
-====================================================================
-SHQIP — Si të Instalohet & Hapet (Vetëm Herën e Parë)
-====================================================================
-1. Zvarrit TextuAI.app brenda dosjes Applications në këtë disk image.
-2. Meqë kjo paketë lokale shpërndahet drejtpërdrejt pa noterizim në App Store,
-   macOS Gatekeeper kërkon një konfirmim të vetëm herën e parë:
-   - Hap Applications, kliko me TASTIN E DJATHTË (Right-Click) mbi TextuAI.app
-     dhe zgjidh "Open".
-   - Kliko "Open" në dritaren e konfirmimit.
-   - Nëse macOS e bllokon herën e parë, hap:
-     System Settings -> Privacy & Security -> zbrisni poshtë -> kliko "Open Anyway".
-3. Pas këtij hapi të vetëm, TextuAI hapet normalisht me 1 klik të dyfishtë.
-4. Për Deep AI OCR (Apple MLX), kliko butonin e statusit lart djathtas brenda
-   TextuAI për të shkarkuar GLM-OCR 0.9B (~1.2 GB) lokalisht. Apple Vision OCR
-   funksionon menjëherë 100% offline pa shkarkim.
+2. HAPJA E PARË (macOS Gatekeeper):
+   Meqë kjo paketë shpërndahet drejtpërdrejt jashtë App Store, herën e parë:
+   - Kliko me TASTIN E DJATHTË (Right-Click) mbi TextuAI.app në Applications
+     dhe zgjidh "Open" -> "Open".
+   - Nëse macOS shfaq paralajmërim sigurie, hap Terminal dhe ekzekuto një
+     herë të vetme:
+       xattr -cr /Applications/TextuAI.app
+   Pas këtij hapi të vetëm, TextuAI hapet normalisht me 1 klik të dyfishtë.
+
+3. 100% OFFLINE & PRIVAT (Apple Silicon M1–M6):
+   - Punon 100% lokalisht në Mac-un tënd (asnjë skedar nuk dërgohet në cloud).
+   - Apple Vision OCR funksionon menjëherë pa shkarkim.
+   - Për Deep AI OCR (Apple MLX GLM-OCR 0.9B, ~1.2 GB), kliko butonin e
+     statusit lart djathtas brenda aplikacionit për shkarkim me 1 klik.
+
+4. AUTORI:
+   Vibe coded by Florent Kurtalani · Built with Antigravity
+
+======================================================================
+
+ENGLISH — Quick Install Guide (4 Steps)
+----------------------------------------------------------------------
+1. INSTALL:
+   Drag "TextuAI.app" into the "Applications" folder inside this window.
+
+2. FIRST LAUNCH (macOS Gatekeeper):
+   Because this local build is shared directly outside the App Store:
+   - RIGHT-CLICK (Control-click) TextuAI.app in Applications and select
+     "Open" -> "Open".
+   - If macOS still shows a Gatekeeper warning, run this one-time command
+     in Terminal:
+       xattr -cr /Applications/TextuAI.app
+   After that one-time step, TextuAI launches with a normal double-click.
+
+3. 100% OFFLINE & PRIVATE (Apple Silicon M1–M6):
+   - Runs 100% locally on your Mac with zero cloud uploads.
+   - Instant Apple Vision OCR works immediately out of the box.
+   - Optional Deep AI OCR (Apple MLX GLM-OCR 0.9B, ~1.2 GB) can be
+     downloaded in 1 click from the top-right status pill inside TextuAI.
+
+4. CREDIT:
+   Vibe coded by Florent Kurtalani · Built with Antigravity
 EOF
 
 rm -f "${DMG_PATH}"
-echo "==> Creating compressed disk image ${DMG_PATH}..."
+echo "==> Creating compressed UDZO disk image ${DMG_PATH}..."
 /usr/bin/hdiutil create \
-    -volname "TextuAI" \
+    -volname "TextuAI 1.0" \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \
@@ -70,10 +89,12 @@ echo "==> Creating compressed disk image ${DMG_PATH}..."
     "${DMG_PATH}"
 
 DMG_SIZE="$(du -sh "${DMG_PATH}" | awk '{print $1}')"
+DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 echo ""
 echo "============================================"
-echo "  Shareable DMG ready"
+echo "  Shareable DMG ready (TextuAI 1.0)"
 echo "============================================"
-echo "  Path : ${DMG_PATH}"
-echo "  Size : ${DMG_SIZE}"
+echo "  Path    : ${DMG_PATH}"
+echo "  Size    : ${DMG_SIZE}"
+echo "  SHA-256 : ${DMG_SHA256}"
 echo "============================================"

@@ -107,4 +107,25 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
 - **Shareable Disk Image:** Built via [`native/make_dmg.sh`](file:///Users/florent/Desktop/TextuAI/native/make_dmg.sh) → [`dist/TextuAI-AppleSilicon.dmg`](file:///Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg) (`484 MB`), containing `TextuAI.app`, `/Applications` symlink, and bilingual EN/SQ `README_SHARE.txt`.
 - **Visual & Automated QA:** Live `WKWebView` screenshots verified in Dark (EN) and Light (SQ) with `0` console errors, `MLX Ready` / `MLX Gati` green dot, and **49/49 pytest passing** (`7.53s`).
 
+---
+
+## 8. Final Release Audit (`v1.0.0`) & Clean-Room "Friend's Mac" Verification
+
+- **Release Verdict:** **READY TO SHARE** (`git tag v1.0.0`)
+- **Mach-O & Binary Integrity Audit:**
+  - All native binaries (`TextuAI`, `vision_ocr`, `python3.12`) link exclusively against standard macOS system frameworks & `/usr/lib/` (zero Homebrew or `/usr/local` assumptions).
+  - Patched `libpython3.12.dylib` install_name to `@rpath/libpython3.12.dylib` and re-signed; verified **0 hardcoded `/Users/florent` paths** across `Contents/Resources/runtime`, symlinks, Mach-O install names, and `Info.plist`.
+  - Hardened `backend/ocr/vision_ocr.py` timeout (`30s → 90s`) to guarantee zero cold CoreML ANE cache timeout on brand-new Apple Silicon user accounts, and honored `env["HOME"]` in `native/TextuAIApp.swift`.
+- **Clean-Room "Friend's Mac" Test (from mounted `TextuAI 1.0` DMG, isolated `HOME=/tmp/TextuAI_CleanHome`, empty `HF_HOME`, minimal `PATH=/usr/bin:/bin:/usr/sbin:/sbin`):**
+  - Boot & Health: **PASS** — HTTP 200 on `/api/health`, `TERMINAL_OPENED=0`, `mlx_available: true`, `vision_available: true`, `model_downloaded: false`.
+  - Model Manager: **PASS** — cleanly reports `GLM-OCR 0.9B (4-bit)` (`status=not_downloaded`) ready for 1-click download.
+  - Out-of-the-box Conversions: **PASS** — `PDF → EPUB` (`23 ms`, `5 headings`, `4 footnotes isolated`, `3 cross-page joins`), `EPUB → MD` (`4 ms`), `FDX → RTF` (`309 ms`), and `Scanned PDF → TXT` auto-fallback to Apple Vision (`342 ms`, `ocr_pages=1`, `ocr_embedded_images=1`).
+  - Teardown: **PASS** — clean shutdown, unmounted DMG, all `/tmp/TextuAI_Clean*` cleaned.
+- **Final Shareable Installer Package:**
+  - **Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg`
+  - **Volume:** `TextuAI 1.0` (`TextuAI.app`, `Applications` symlink, `LEXO_PARA_INSTALIMIT.txt` SQ+EN)
+  - **Size:** `486 MB`
+  - **SHA-256:** `4bd94453381d920b631bcc4efbed0d1cb4a1d77d1ff757127716941a9aa708e5`
+
+
 

@@ -127,6 +127,13 @@ version_info = 3.12
 include-system-site-packages = false
 PYCFG
 
+# Rewrite libpython3.12.dylib install_name so zero /Users/<user> paths remain even in Mach-O headers
+if [ -f "${RUNTIME_DIR}/python/lib/libpython3.12.dylib" ]; then
+    chmod u+w "${RUNTIME_DIR}/python/lib/libpython3.12.dylib"
+    install_name_tool -id "@rpath/libpython3.12.dylib" "${RUNTIME_DIR}/python/lib/libpython3.12.dylib"
+    codesign --force --sign - "${RUNTIME_DIR}/python/lib/libpython3.12.dylib"
+fi
+
 # Sanitize any embedded user-home paths in bundled text/config/shebang files
 echo "==> Auditing & sanitizing runtime for zero hardcoded user paths..."
 "${VENV_PYTHON}" - "${RUNTIME_DIR}" "${HOME}" <<'PYEOF'

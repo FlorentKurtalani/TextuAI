@@ -136,7 +136,10 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
             )
         }
 
-        let logDir = FileManager.default.homeDirectoryForCurrentUser
+        let homeURL = ProcessInfo.processInfo.environment["HOME"]
+            .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let logDir = homeURL
             .appendingPathComponent("Library/Logs/TextuAI", isDirectory: true)
         try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
 
