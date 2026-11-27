@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from backend.ir import normalize_text
-from backend.ocr.mlx_ocr import MLXModelManager, model_manager
+from backend.ir import ConversionCancelled, normalize_text
+from backend.ocr.mlx_ocr import MLXModelManager, PER_PAGE_TIMEOUT_SECONDS, model_manager
 from backend.ocr.vision_ocr import is_vision_available, ocr_with_vision
 
 logger = logging.getLogger(__name__)
@@ -24,17 +25,22 @@ class OCREngine:
             self.manager.active_model_id
         )
 
-    def ocr_image(self, image_input: Path | bytes, mode: str = "auto") -> tuple[str, str]:
+    def ocr_image(
+        self,
+        image_input: Path | bytes,
+        mode: str = "auto",
+        *,
+        cancel_event: threading.Event | None = None,
+        timeout_seconds: float = PER_PAGE_TIMEOUT_SECONDS,
+    ) -> tuple[str, str]:
         """Extract UTF-8 NFC text from an image path or raw bytes.
 
-        Args:
-            image_input: Path to an image file or raw image bytes.
-            mode: One of `"auto"`, `"mlx"`, `"vision"`, or `"off"`.
-
-        Returns:
-            Tuple `(extracted_text, engine_used)` where `engine_used` is
-            `"mlx"`, `"vision"`, or `"none"`.
+        Returns `(extracted_text, engine_used)` where `engine_used` is
+        `"mlx"`, `"vision"`, `"vision_fallback"`, or `"none"`.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise ConversionCancelled("Conversion cancelled by user.")
+
         normalized_mode = (mode or "auto").strip().lower()
 
         if normalized_mode == "off":
@@ -44,40 +50,36 @@ class OCREngine:
             text = ocr_with_vision(image_input)
             return normalize_text(text), "vision"
 
-        if normalized_mode == "mlx":
+        if normalized_mode in ("mlx", "auto"):
             if self._mlx_ready():
                 try:
-                    text = self.manager.ocr_image(image_input)
+                    text = self.manager.ocr_image(
+                        image_input,
+                        timeout_seconds=timeout_seconds,
+                        cancel_event=cancel_event,
+                    )
                     return normalize_text(text), "mlx"
+                except ConversionCancelled:
+                    raise
                 except Exception as exc:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ConversionCancelled("Conversion cancelled by user.") from exc
                     if is_vision_available():
                         logger.warning(
-                            "MLX OCR failed (%s); gracefully falling back to Apple Vision.", exc
+                            "MLX OCR page fallback (%s); switching to Apple Vision for this page.",
+                            exc,
                         )
                         text = ocr_with_vision(image_input)
-                        return normalize_text(text), "vision"
+                        return normalize_text(text), "vision_fallback"
                     raise
-            logger.warning(
-                "MLX OCR requested for model '%s', but model is not downloaded or MLX is unavailable; "
-                "falling back to Apple Vision.",
-                self.manager.active_model_id,
-            )
+            if normalized_mode == "mlx":
+                logger.warning(
+                    "MLX OCR requested for model '%s', but model is not downloaded or MLX is unavailable; "
+                    "falling back to Apple Vision.",
+                    self.manager.active_model_id,
+                )
             text = ocr_with_vision(image_input)
             return normalize_text(text), "vision"
-
-        # Default: mode == "auto"
-        if self._mlx_ready():
-            try:
-                text = self.manager.ocr_image(image_input)
-                return normalize_text(text), "mlx"
-            except Exception as exc:
-                if is_vision_available():
-                    logger.warning(
-                        "Auto OCR MLX inference failed (%s); falling back to Apple Vision.", exc
-                    )
-                    text = ocr_with_vision(image_input)
-                    return normalize_text(text), "vision"
-                raise
 
         text = ocr_with_vision(image_input)
         return normalize_text(text), "vision"
@@ -86,12 +88,32 @@ class OCREngine:
 _default_engine = OCREngine()
 
 
-def ocr_image(image_input: Path | bytes, mode: str = "auto") -> tuple[str, str]:
+def ocr_image(
+    image_input: Path | bytes,
+    mode: str = "auto",
+    *,
+    cancel_event: threading.Event | None = None,
+    timeout_seconds: float = PER_PAGE_TIMEOUT_SECONDS,
+) -> tuple[str, str]:
     """Run unified OCR and return `(extracted_text, engine_used)`."""
-    return _default_engine.ocr_image(image_input, mode=mode)
+    text, engine = _default_engine.ocr_image(
+        image_input,
+        mode=mode,
+        cancel_event=cancel_event,
+        timeout_seconds=timeout_seconds,
+    )
+    if engine == "vision_fallback":
+        return text, "vision"
+    return text, engine
 
 
-def make_ocr_callback(mode: str = "auto") -> tuple[Callable[[bytes], str], list[str]]:
+def make_ocr_callback(
+    mode: str = "auto",
+    *,
+    cancel_event: threading.Event | None = None,
+    timeout_seconds: float = PER_PAGE_TIMEOUT_SECONDS,
+    fallback_counter: list[int] | None = None,
+) -> tuple[Callable[[bytes], str], list[str]]:
     """Create an OCR callback suitable for document/PDF ingest pipelines.
 
     Returns `(callback, engines_used)` where `engines_used` records each distinct
@@ -100,7 +122,15 @@ def make_ocr_callback(mode: str = "auto") -> tuple[Callable[[bytes], str], list[
     engines_used: list[str] = []
 
     def _callback(image_bytes: bytes | Path) -> str:
-        text, engine = ocr_image(image_bytes, mode=mode)
+        text, raw_engine = _default_engine.ocr_image(
+            image_bytes,
+            mode=mode,
+            cancel_event=cancel_event,
+            timeout_seconds=timeout_seconds,
+        )
+        engine = "vision" if raw_engine == "vision_fallback" else raw_engine
+        if raw_engine == "vision_fallback" and fallback_counter is not None:
+            fallback_counter.append(1)
         if engine and engine != "none" and engine not in engines_used:
             engines_used.append(engine)
         return text

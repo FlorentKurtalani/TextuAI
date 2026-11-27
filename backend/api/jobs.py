@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -120,4 +121,162 @@ class JobStore:
             return False
 
 
+@dataclass
+class RunProgress:
+    """Live per-page conversion progress & cancellation handle."""
+
+    run_id: str
+    filename: str
+    book_index: int = 1
+    total_books: int = 1
+    current_page: int = 0
+    total_pages: int = 0
+    completed_pages: int = 0
+    stage: str = "starting"
+    status: str = "running"  # running | cancelling | cancelled | done | error
+    active_engine: str = "digital"
+    fallback_pages: int = 0
+    started_at: float = field(default_factory=time.perf_counter)
+    avg_sec_per_page: float = 0.0
+    eta_seconds: float = 0.0
+    percent: float = 0.0
+    error: str | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "filename": self.filename,
+            "book_index": self.book_index,
+            "total_books": self.total_books,
+            "current_page": self.current_page,
+            "total_pages": self.total_pages,
+            "completed_pages": self.completed_pages,
+            "stage": self.stage,
+            "status": self.status,
+            "active_engine": self.active_engine,
+            "fallback_pages": self.fallback_pages,
+            "avg_sec_per_page": round(self.avg_sec_per_page, 2),
+            "eta_seconds": round(self.eta_seconds, 1),
+            "percent": round(self.percent, 1),
+            "elapsed_seconds": round(max(0.0, time.perf_counter() - self.started_at), 1),
+            "error": self.error,
+        }
+
+
+class ProgressStore:
+    """Thread-safe registry for real-time per-page conversion telemetry and cancellation."""
+
+    def __init__(self, max_runs: int = 128) -> None:
+        self._lock = threading.Lock()
+        self._runs: dict[str, RunProgress] = {}
+        self._max_runs = max_runs
+
+    def start(
+        self,
+        run_id: str,
+        filename: str,
+        *,
+        book_index: int = 1,
+        total_books: int = 1,
+        active_engine: str = "digital",
+    ) -> RunProgress:
+        with self._lock:
+            existing = self._runs.get(run_id)
+            cancel_ev = existing.cancel_event if existing is not None else threading.Event()
+            run = RunProgress(
+                run_id=run_id,
+                filename=filename,
+                book_index=max(1, book_index),
+                total_books=max(1, total_books),
+                active_engine=active_engine,
+                cancel_event=cancel_ev,
+            )
+            if cancel_ev.is_set():
+                run.status = "cancelling"
+            self._runs[run_id] = run
+            if len(self._runs) > self._max_runs:
+                oldest = next(iter(self._runs))
+                if oldest != run_id:
+                    self._runs.pop(oldest, None)
+            return run
+
+    def update(
+        self,
+        run_id: str,
+        *,
+        current_page: int,
+        total_pages: int,
+        stage: str,
+        active_engine: str | None = None,
+        fallback_pages: int | None = None,
+    ) -> None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return
+            run.current_page = max(0, current_page)
+            run.total_pages = max(1, total_pages)
+            run.stage = stage
+            if stage == "page_done":
+                run.completed_pages = max(run.completed_pages, current_page)
+            if active_engine:
+                run.active_engine = active_engine
+            if fallback_pages is not None:
+                run.fallback_pages = fallback_pages
+
+            elapsed = max(0.001, time.perf_counter() - run.started_at)
+            done = run.completed_pages
+            if done > 0:
+                run.avg_sec_per_page = elapsed / float(done)
+                remaining = max(0, run.total_pages - done)
+                run.eta_seconds = remaining * run.avg_sec_per_page
+            else:
+                run.avg_sec_per_page = 0.0
+                run.eta_seconds = 0.0
+
+            if stage == "done":
+                run.percent = 100.0
+            elif stage == "exporting":
+                run.percent = 96.0
+            elif stage == "cleaning":
+                run.percent = 92.0
+            else:
+                # Map page completion into 2%..90% smoothly
+                frac = min(1.0, float(done) / float(max(1, run.total_pages)))
+                run.percent = max(2.0, min(90.0, frac * 90.0))
+
+    def finish(self, run_id: str, *, status: str = "done", error: str | None = None) -> None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return
+            run.status = status
+            run.error = error
+            if status == "done":
+                run.stage = "done"
+                run.percent = 100.0
+                run.eta_seconds = 0.0
+
+    def cancel(self, run_id: str) -> bool:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                # Pre-register cancelled event so an in-flight startup aborts immediately
+                cancelled = RunProgress(run_id=run_id, filename="", status="cancelling")
+                cancelled.cancel_event.set()
+                self._runs[run_id] = cancelled
+                return True
+            run.cancel_event.set()
+            if run.status == "running":
+                run.status = "cancelling"
+            return True
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            return run.to_dict() if run is not None else None
+
+
 job_store = JobStore()
+progress_store = ProgressStore()

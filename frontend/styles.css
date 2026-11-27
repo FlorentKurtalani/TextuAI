@@ -659,6 +659,7 @@ html[data-theme="light"] .icon-moon { display: none; }
 .queue-state-icon.is-done { color: var(--status-ok); }
 .queue-state-icon.is-error { color: var(--status-err); }
 
+.queue-reveal-btn,
 .queue-rename-btn,
 .queue-remove-btn {
   width: 22px;
@@ -672,6 +673,14 @@ html[data-theme="light"] .icon-moon { display: none; }
   transition: opacity var(--duration) var(--ease), background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 
+.queue-reveal-btn {
+  opacity: 0.72;
+  color: var(--text-secondary);
+}
+
+.queue-item:hover .queue-reveal-btn,
+.queue-item.is-selected .queue-reveal-btn,
+.queue-reveal-btn:focus-visible,
 .queue-item:hover .queue-rename-btn,
 .queue-item.is-selected .queue-rename-btn,
 .queue-rename-btn:focus-visible,
@@ -681,6 +690,7 @@ html[data-theme="light"] .icon-moon { display: none; }
   opacity: 1;
 }
 
+.queue-reveal-btn:hover,
 .queue-rename-btn:hover,
 .queue-remove-btn:hover {
   background-color: var(--bg-hover);
@@ -735,6 +745,53 @@ html[data-theme="light"] .icon-moon { display: none; }
   padding: 12px 16px 14px;
   border-top: 1px solid var(--border-hairline);
   background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.controls-cta-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.controls-cta-secondary {
+  display: flex;
+  align-items: center;
+}
+
+.btn-preview-pages {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.btn-stop {
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid #E53935;
+  background-color: var(--status-err-bg);
+  color: #E53935;
+  font-size: 13px;
+  font-weight: 550;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease), color var(--duration) var(--ease), transform var(--duration) var(--ease);
+}
+
+.btn-stop:hover:not(:disabled) {
+  background-color: rgba(229, 57, 53, 0.20);
+}
+
+.btn-stop:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .control-block {
@@ -965,6 +1022,8 @@ html[data-theme="light"] .icon-moon { display: none; }
 
 /* Primary Convert CTA */
 .btn-convert {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   height: 44px;
   padding: 0 16px;
@@ -1144,6 +1203,12 @@ html[data-theme="light"] .icon-moon { display: none; }
   color: var(--status-ok);
 }
 
+.stat-chip.is-warn {
+  border-color: rgba(234, 118, 0, 0.34);
+  background-color: rgba(234, 118, 0, 0.12);
+  color: var(--status-warn);
+}
+
 /* Preview Body */
 .preview-body {
   flex: 1;
@@ -1213,6 +1278,7 @@ html[data-theme="light"] .icon-moon { display: none; }
   min-height: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr auto;
 }
 
 .diff-col {
@@ -2119,6 +2185,166 @@ h1, h2, h3, .dropzone-title, .preview-title, .modal-title, .guide-step-title {
 .queue-item-meta,
 .progress-meta,
 .estimator-strip,
+.live-progress-row,
+.live-progress-percent,
+.diff-truncate-text,
 .guide-step-counter {
   font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   v1.1.1 Studio Extensions — Live Page Progress, Inline Stop, Diff Truncation
+   ========================================================================== */
+
+.live-progress-wrap {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+}
+
+.live-progress-row {
+  min-height: 34px;
+  padding: 5px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.live-progress-left {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.live-progress-book {
+  flex-shrink: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.live-progress-filename {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.live-progress-metrics {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.live-progress-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.live-progress-engine {
+  height: 19px;
+  padding: 0 6px;
+  font-size: 9.5px;
+}
+
+.live-progress-percent {
+  min-width: 34px;
+  text-align: right;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.btn-stop-inline {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #E53935;
+  background-color: var(--status-err-bg);
+  color: #E53935;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  transition: background-color var(--duration) var(--ease), transform var(--duration) var(--ease);
+}
+
+.btn-stop-inline:hover:not(:disabled) {
+  background-color: rgba(229, 57, 53, 0.22);
+}
+
+.btn-stop-inline:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.live-progress-track {
+  width: 100%;
+  height: 3px;
+  background-color: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.live-progress-fill {
+  height: 100%;
+  width: 0%;
+  background-color: #EA7600;
+  transition: width 240ms var(--ease);
+}
+
+.pending-preview-btn {
+  margin-top: 4px;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.diff-truncate-bar {
+  grid-column: 1 / -1;
+  padding: 7px 16px;
+  border-top: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.diff-truncate-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.diff-show-all-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+@media (max-width: 960px) {
+  .live-progress-row {
+    padding: 5px 12px;
+    gap: 8px;
+    font-size: 10.5px;
+  }
+
+  .live-progress-filename {
+    max-width: 120px;
+  }
 }

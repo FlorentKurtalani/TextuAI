@@ -500,8 +500,16 @@ def _parse_image(
 ) -> DocumentIR:
     """Open an image (PNG/JPEG/HEIC/TIFF/WebP), convert to RGB PNG bytes, and run OCR."""
     pillow_heif.register_heif_opener()
+    Image.MAX_IMAGE_PIXELS = None
 
     with Image.open(path) as img:
+        w, h = img.size
+        if max(w, h) > 1600:
+            scale = 1600.0 / float(max(w, h))
+            img = img.resize(
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                Image.Resampling.LANCZOS,
+            )
         if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
             rgba = img.convert("RGBA")
             background = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -542,6 +550,10 @@ def ingest_file(
     path: Path,
     ocr_callback: Callable[[bytes], str] | None = None,
     ocr_enabled: bool = True,
+    *,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    cancel_event: Any | None = None,
+    max_pages: int | None = None,
 ) -> DocumentIR:
     """Ingest any supported document or image into a normalized `DocumentIR`."""
     file_path = Path(path)
@@ -553,17 +565,30 @@ def ingest_file(
         raise ValueError(f"Unsupported input format: {ext or file_path.name}")
 
     if ext == ".pdf":
-        return parse_pdf(file_path, ocr_callback=ocr_callback, ocr_enabled=ocr_enabled)
+        return parse_pdf(
+            file_path,
+            ocr_callback=ocr_callback,
+            ocr_enabled=ocr_enabled,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+            max_pages=max_pages,
+        )
+    if progress_callback is not None:
+        progress_callback(1, 1, "ocr" if ext in IMAGE_EXTENSIONS else "analyzing")
     if ext == ".epub":
-        return _parse_epub(file_path)
-    if ext in (".mobi", ".azw3"):
-        return _parse_mobi(file_path)
-    if ext == ".rtf":
-        return _parse_rtf(file_path)
-    if ext == ".fdx":
-        return _parse_fdx(file_path)
-    if ext == ".txt":
-        return _parse_txt(file_path)
-    if ext == ".md":
-        return _parse_md(file_path)
-    return _parse_image(file_path, ocr_callback=ocr_callback, ocr_enabled=ocr_enabled)
+        res = _parse_epub(file_path)
+    elif ext in (".mobi", ".azw3"):
+        res = _parse_mobi(file_path)
+    elif ext == ".rtf":
+        res = _parse_rtf(file_path)
+    elif ext == ".fdx":
+        res = _parse_fdx(file_path)
+    elif ext == ".txt":
+        res = _parse_txt(file_path)
+    elif ext == ".md":
+        res = _parse_md(file_path)
+    else:
+        res = _parse_image(file_path, ocr_callback=ocr_callback, ocr_enabled=ocr_enabled)
+    if progress_callback is not None:
+        progress_callback(1, 1, "page_done")
+    return res

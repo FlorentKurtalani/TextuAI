@@ -8,8 +8,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-1.1.0}"
-REPO_SLUG="${2:-florentkurtalani/TextuAI}"
+VERSION="${1:-1.1.1}"
+REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
 if [ ! -f "${DMG_PATH}" ]; then
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="AI Smart Rename (Kindle & Custom), Minimalist Braun/Swiss Auto-Cover generator, Unlimited Streaming Batch Queue with live estimator, 3-step Quick Guide, and Check for Updates."
+RELEASE_NOTES="Hotfix v1.1.1: Live page-by-page progress bar & ETA, instant Stop/Cancel, per-book incremental save & preview, Preview Pages 1–3, bounded 165 DPI/1600px OCR rendering (fixes 245MP archival PDF crash & overheating), 25s MLX per-page timeout + repetition-loop Vision fallback, and periodic Metal cache cleanup."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then

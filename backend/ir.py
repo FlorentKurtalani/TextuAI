@@ -81,6 +81,10 @@ class Footnote:
         return asdict(self)
 
 
+class ConversionCancelled(Exception):
+    """Raised immediately when a user cancels an active conversion/batch run."""
+
+
 @dataclass
 class CleanStats:
     """Exact counters reported in the Before / After preview."""
@@ -95,6 +99,7 @@ class CleanStats:
     cross_page_joins: int = 0
     ocr_pages: int = 0
     ocr_embedded_images: int = 0
+    ocr_fallback_pages: int = 0
     mlx_polished: bool = False
 
     def to_dict(self) -> dict[str, Any]:

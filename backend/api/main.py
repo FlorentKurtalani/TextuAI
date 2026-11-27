@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from backend.api.jobs import JobRecord, allocate_output_path, job_store
+from backend.api.jobs import JobRecord, allocate_output_path, job_store, progress_store
 from backend.cleaner import clean_document
 from backend.estimator import estimate_batch, get_hardware_telemetry, recommended_workers
 from backend.formats import (
@@ -28,7 +28,7 @@ from backend.formats import (
     export_document,
     ingest_file,
 )
-from backend.ir import normalize_text
+from backend.ir import ConversionCancelled, normalize_text
 from backend.metadata import (
     extract_author_title,
     format_smart_filename,
@@ -38,7 +38,7 @@ from backend.metadata import (
 from backend.ocr import is_vision_available, make_ocr_callback, model_manager
 from backend.updater import check_for_updates, download_and_install_update
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -95,6 +95,10 @@ def _run_conversion_sync(
     custom_filename: str = "",
     auto_cover: str = "off",
     cover_theme: str = "dark",
+    run_id: str = "",
+    book_index: int = 1,
+    total_books: int = 1,
+    max_pages: int = 0,
 ) -> JobRecord:
     t0 = time.perf_counter()
     fmt = output_format.lower().strip().lstrip(".")
@@ -107,8 +111,26 @@ def _run_conversion_sync(
     if suffix not in SUPPORTED_INPUT_EXTENSIONS:
         raise ValueError(f"Unsupported input file type '{suffix or 'unknown'}'.")
 
+    active_run_id = run_id.strip() or uuid.uuid4().hex[:12]
+    initial_engine = (
+        "digital"
+        if ocr_mode.lower() == "off"
+        else ("vision" if ocr_mode.lower() == "vision" else "mlx")
+    )
+    run_state = progress_store.start(
+        active_run_id,
+        normalize_text(original_filename),
+        book_index=book_index,
+        total_books=total_books,
+        active_engine=initial_engine,
+    )
+    cancel_event = run_state.cancel_event
+
     tmp_in: Path | None = None
     try:
+        if cancel_event.is_set():
+            raise ConversionCancelled("Conversion cancelled by user.")
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
             handle.write(file_bytes)
             tmp_in = Path(handle.name)
@@ -116,15 +138,52 @@ def _run_conversion_sync(
         ocr_enabled = ocr_mode.lower() != "off"
         ocr_callback = None
         engines_used: list[str] = []
+        fallback_counter: list[int] = []
         if ocr_enabled:
-            ocr_callback, engines_used = make_ocr_callback(mode=ocr_mode.lower())
+            ocr_callback, engines_used = make_ocr_callback(
+                mode=ocr_mode.lower(),
+                cancel_event=cancel_event,
+                fallback_counter=fallback_counter,
+            )
 
-        ir = ingest_file(tmp_in, ocr_callback=ocr_callback, ocr_enabled=ocr_enabled)
+        def _on_page_progress(cur_page: int, tot_pages: int, stage: str) -> None:
+            eng = engines_used[-1] if engines_used else ("digital" if stage != "ocr" else initial_engine)
+            progress_store.update(
+                active_run_id,
+                current_page=cur_page,
+                total_pages=tot_pages,
+                stage=stage,
+                active_engine=eng,
+                fallback_pages=len(fallback_counter),
+            )
+
+        ir = ingest_file(
+            tmp_in,
+            ocr_callback=ocr_callback,
+            ocr_enabled=ocr_enabled,
+            progress_callback=_on_page_progress,
+            cancel_event=cancel_event,
+            max_pages=max_pages if max_pages > 0 else None,
+        )
+        if cancel_event.is_set():
+            raise ConversionCancelled("Conversion cancelled by user.")
+
         ir.metadata.source_filename = normalize_text(original_filename)
         if engines_used:
             ir.metadata.ocr_engine_used = "mlx" if "mlx" in engines_used else engines_used[-1]
+        if fallback_counter:
+            ir.clean_stats.ocr_fallback_pages += len(fallback_counter)
 
         before_text = ir.snapshot_raw()
+
+        progress_store.update(
+            active_run_id,
+            current_page=ir.metadata.page_count or 1,
+            total_pages=ir.metadata.page_count or 1,
+            stage="cleaning",
+            active_engine=ir.metadata.ocr_engine_used if ir.metadata.ocr_engine_used != "none" else "digital",
+            fallback_pages=ir.clean_stats.ocr_fallback_pages,
+        )
 
         if clean_book_text:
             ir = clean_document(ir, enable_polish=mlx_polish)
@@ -184,6 +243,19 @@ def _run_conversion_sync(
         else:
             after_text = ir.to_markdown(preserve_structure=preserve_structure)
 
+        # Ensure Before/After are never empty when blocks exist (e.g., scanned PDFs)
+        if not before_text and after_text:
+            before_text = after_text
+
+        progress_store.update(
+            active_run_id,
+            current_page=ir.metadata.page_count or 1,
+            total_pages=ir.metadata.page_count or 1,
+            stage="exporting",
+            active_engine=ir.metadata.ocr_engine_used if ir.metadata.ocr_engine_used != "none" else "digital",
+            fallback_pages=ir.clean_stats.ocr_fallback_pages,
+        )
+
         out_path = allocate_output_path(f"{target_stem}.{fmt}", fmt)
         export_document(ir, fmt, out_path, preserve_structure=preserve_structure)
 
@@ -204,7 +276,14 @@ def _run_conversion_sync(
             smart_filename=out_path.name,
             cover_preview_data_url=cover_preview_url,
         )
+        progress_store.finish(active_run_id, status="done")
         return job_store.add(record)
+    except ConversionCancelled:
+        progress_store.finish(active_run_id, status="cancelled")
+        raise
+    except Exception as exc:
+        progress_store.finish(active_run_id, status="error", error=str(exc))
+        raise
     finally:
         if tmp_in is not None:
             tmp_in.unlink(missing_ok=True)
@@ -319,6 +398,26 @@ async def select_model(req: ModelRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/progress/{run_id}")
+async def get_conversion_progress(run_id: str) -> dict[str, Any]:
+    snap = progress_store.get(run_id)
+    if snap is None:
+        return {
+            "run_id": run_id,
+            "status": "pending",
+            "current_page": 0,
+            "total_pages": 0,
+            "percent": 0.0,
+        }
+    return snap
+
+
+@app.post("/api/cancel/{run_id}")
+async def cancel_conversion(run_id: str) -> dict[str, Any]:
+    progress_store.cancel(run_id)
+    return {"ok": True, "run_id": run_id, "status": "cancelling"}
+
+
 @app.post("/api/convert")
 async def convert_single(
     file: UploadFile = File(...),
@@ -332,6 +431,10 @@ async def convert_single(
     custom_filename: str = Form(""),
     auto_cover: str = Form("off"),
     cover_theme: str = Form("dark"),
+    run_id: str = Form(""),
+    book_index: int = Form(1),
+    total_books: int = Form(1),
+    max_pages: int = Form(0),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = file.filename or "document.txt"
@@ -350,8 +453,14 @@ async def convert_single(
             custom_filename,
             auto_cover,
             cover_theme,
+            run_id,
+            book_index,
+            total_books,
+            max_pages,
         )
         return record.to_response()
+    except ConversionCancelled as exc:
+        raise HTTPException(status_code=499, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

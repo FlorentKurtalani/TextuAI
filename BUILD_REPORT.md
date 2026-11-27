@@ -148,6 +148,36 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **Update Manifest:** `dist/latest.json`
   - **Google Drive Sync:** Copied byte-for-byte (`510,575,081` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 10. TextuAI v1.1.1 Hotfix (`main`, tag `v1.1.1`) — Live Progress, Stop/Cancel & MLX Anti-Hang Guardrails
+
+- **Root Causes Diagnosed from Live Logs & Benchmarks:**
+  1. **245 MP Archival PDF Rendering Crash & Thermal Load:** Archival scanned PDF books with oversized MediaBoxes (`4000×6000 pt`) rendered ~245 megapixel (~735 MB RGB) bitmaps at uncapped `220 DPI`, triggering PIL `DecompressionBombError` in MLX and forcing `vision_ocr` to chew through giant uncompressed PNGs while overheating the Mac.
+  2. **Blocking Multi-Book Batch Request:** `frontend/app.js` sent all queued books in one blocking `POST /api/batch` call, so completed books were saved on disk silently while the UI displayed zero page progress, no Stop button, and blank Before/After + Split Diff until the entire 20-book queue completed.
+  3. **Unbounded MLX Generation & Metal Cache Growth:** Previously `mlx_ocr.py` called blocking `mlx_vlm.generate(..., max_tokens=1536)` with no per-page timeout, no repetition-loop abort, no blank-page skip, and no periodic `mx.clear_cache()` / `gc.collect()`.
+- **Fixes Implemented:**
+  - **Bounded OCR Rendering & Blank-Page Skip (`backend/formats/pdf_ingest.py`, `backend/formats/ingest.py`):** Capped OCR rendering to `165 DPI` and `1600 px` long edge in grayscale (`csGRAY`), lifted `PIL.Image.MAX_IMAGE_PIXELS` safely with explicit downscaling, and skipped blank flyleaf pages automatically.
+  - **MLX Streaming Guardrails (`backend/ocr/mlx_ocr.py`, `backend/ocr/engine.py`):** Switched to `mlx_vlm.stream_generate` (`max_tokens=1024`, `repetition_penalty=1.08`), hard **25s per-page timeout**, live repetition-loop detection, immediate `cancel_event` check per token, automatic single-page **Apple Vision fallback** (`ocr_fallback_pages`), and periodic `mx.clear_cache()` + `gc.collect()` + thermal breather every 5 pages.
+  - **Live Page Progress, Stop/Cancel & Per-Book Instant Save (`backend/api/jobs.py`, `backend/api/main.py`, `frontend/`):** Added `GET /api/progress/{run_id}`, `POST /api/cancel/{run_id}`, `max_pages` (`Preview 1–3`), sequential per-book streaming conversion with instant per-book save & inline Finder reveal icon, live `#liveProgressWrap` strip (`400 ms` polling), crimson hairline **Stop** buttons, non-empty scanned Before/After + Split Diff (capped at 1,500 initial rows with on-demand expand), and fallback warning chips.
+- **10-Page Scanned Albanian + English Stress Test (includes 1 oversized `4000×6000 pt` archival page + 1 blank flyleaf):**
+  | Engine / Model | Total (10 pages) | Overall Avg | Warm Avg / OCR Page | OCR Calls (blank skipped) | Fallbacks | `ë / ç / Ë / Ç` |
+  | --- | ---: | ---: | ---: | ---: | ---: | :---: |
+  | `GLM-OCR-4bit` (MLX) | `22.12 s` | `2.21 s/p` | `2.27 s/p` | `9 / 10` | `0` | 100% |
+  | `GLM-OCR-8bit` (MLX) | `24.40 s` | `2.44 s/p` | `2.56 s/p` | `9 / 10` | `0` | 100% |
+  | `PaddleOCR-VL-1.5-8bit` (MLX) | `15.23 s` | `1.52 s/p` | `1.56 s/p` | `9 / 10` | `0` | 100% |
+  | `Apple Vision` (ANE) | `35.63 s` (incl. `34.41 s` cold ANE compile) | `3.56 s/p` | **`0.13 s/p`** | `9 / 10` | `0` | 100% |
+  - Mid-batch cancellation test (`GLM-OCR-4bit`): cleanly aborted immediately after page 2 (`was_cancelled=true`, `5.61 s`).
+- **Automated & Live `WKWebView` Verification:**
+  - Full `pytest` suite: **63 passed, 0 failed** (`8.66 s`), including `tests/test_v111_hotfix.py` (5 new regression tests).
+  - Live `/Applications/TextuAI.app` (`v1.1.1`) + `WKWebView` QA: verified `/api/health` (`version: "1.1.1"`, `mlx_available: true`, `vision_available: true`), zero Terminal window, live progress bar (`Book 1 / 1 · Page 2 / 3 · Avg 3.2s/p · ETA 6.5s · MLX · 30% · Stop`), `Preview 1–3`, non-empty **Split Diff / Before / After** with intact `ë/ç/Ë/Ç`, inline Finder button, Dark EN + Light SQ, and **0 console errors**.
+- **Final `v1.1.1` Artifacts & Google Drive Sync:**
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`508 MB`, `532,170,511` bytes, Volume `TextuAI 1.1.1`, mount-verified)
+  - **DMG SHA-256:** `7bc2efdecb0499b7f384949fefc679ed215dca324bf0124f608743fd40bdfb18`
+  - **Update Manifest:** `dist/latest.json`
+  - **Google Drive Sync:** Copied byte-for-byte (`532,170,511` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 

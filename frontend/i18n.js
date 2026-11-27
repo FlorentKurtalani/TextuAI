@@ -28,9 +28,11 @@
       "queue.remove": "Remove file",
       "queue.rename": "Rename output file",
       "queue.renamePlaceholder": "Custom output name…",
+      "queue.reveal": "Reveal in Finder",
       "queue.status.queued": "Queued",
       "queue.status.converting": "Converting…",
       "queue.status.done": "Done",
+      "queue.status.previewDone": "Preview 1–3",
       "queue.status.error": "Error",
 
       "estimator.file.one": "{n} file",
@@ -67,6 +69,19 @@
       "controls.convert": "Convert",
       "controls.convertBatch": "Convert ({n} files)",
       "controls.converting": "Converting…",
+      "controls.stop": "Stop",
+      "controls.stopTooltip": "Stop active conversion",
+      "controls.previewPages": "Preview 1–3",
+      "controls.previewPagesTooltip": "Convert pages 1–3 of selected PDF for a quick check",
+
+      "progress.book": "Book {index} / {total}",
+      "progress.page": "Page {current} / {total}",
+      "progress.starting": "Starting…",
+      "progress.cleaning": "Cleaning…",
+      "progress.exporting": "Exporting…",
+      "progress.avgPerPage": "Avg {sec}s/p",
+      "progress.eta": "ETA {time}",
+      "progress.cancelling": "Stopping…",
 
       "preview.splitDiff": "Split Diff",
       "preview.after": "After",
@@ -82,6 +97,9 @@
       "preview.pendingPrompt": "Press Convert or ⌘↵ to process",
       "preview.processing": "Processing document…",
       "preview.errorTitle": "Conversion failed",
+      "preview.noTextDetected": "No text detected in document",
+      "preview.diffTruncated": "Showing first {shown} of {total} lines",
+      "preview.showAll": "Show all",
       "preview.lines": "{n} lines",
       "preview.lang.sq": "SQ",
       "preview.lang.en": "EN",
@@ -107,6 +125,8 @@
       "stats.ocrPages.other": "{n} OCR pages",
       "stats.ocrImages.one": "{n} embedded image",
       "stats.ocrImages.other": "{n} embedded images",
+      "stats.ocrFallback.one": "{n} page fell back to Vision",
+      "stats.ocrFallback.other": "{n} pages fell back to Vision",
       "stats.mlxPolished": "Pass 2 Polished",
 
       "models.title": "Local AI Models (MLX)",
@@ -158,7 +178,11 @@
       "toast.modelDownloaded": "Model ready for local OCR",
       "toast.modelError": "Model download failed",
       "toast.batchDone": "Converted {n} files",
-      "toast.unsupported": "Some files were skipped (unsupported format)"
+      "toast.unsupported": "Some files were skipped (unsupported format)",
+      "toast.stoppedNone": "Conversion stopped",
+      "toast.stoppedSaved.one": "Conversion stopped — {n} completed book saved",
+      "toast.stoppedSaved.other": "Conversion stopped — {n} completed books saved",
+      "toast.previewReady": "Preview ready (pages 1–3)"
     },
 
     sq: {
@@ -181,9 +205,11 @@
       "queue.remove": "Hiq skedarin",
       "queue.rename": "Riemërto skedarin e daljes",
       "queue.renamePlaceholder": "Emër i personalizuar…",
+      "queue.reveal": "Shfaq në Finder",
       "queue.status.queued": "Në radhë",
       "queue.status.converting": "Duke konvertuar…",
       "queue.status.done": "Gati",
+      "queue.status.previewDone": "Parapamje 1–3",
       "queue.status.error": "Gabim",
 
       "estimator.file.one": "{n} skedar",
@@ -220,6 +246,19 @@
       "controls.convert": "Konverto",
       "controls.convertBatch": "Konverto ({n} skedarë)",
       "controls.converting": "Duke konvertuar…",
+      "controls.stop": "Ndalo",
+      "controls.stopTooltip": "Ndalo konvertimin aktiv",
+      "controls.previewPages": "Parapamje 1–3",
+      "controls.previewPagesTooltip": "Konverto faqet 1–3 të PDF-së së zgjedhur për kontroll të shpejtë",
+
+      "progress.book": "Libri {index} / {total}",
+      "progress.page": "Faqja {current} / {total}",
+      "progress.starting": "Duke filluar…",
+      "progress.cleaning": "Duke pastruar…",
+      "progress.exporting": "Duke eksportuar…",
+      "progress.avgPerPage": "Mes. {sec}s/f",
+      "progress.eta": "Mbeten {time}",
+      "progress.cancelling": "Duke ndalur…",
 
       "preview.splitDiff": "Krahasim",
       "preview.after": "Pas",
@@ -235,6 +274,9 @@
       "preview.pendingPrompt": "Shtyp Konverto ose ⌘↵ për të përpunuar",
       "preview.processing": "Duke përpunuar dokumentin…",
       "preview.errorTitle": "Konvertimi dështoi",
+      "preview.noTextDetected": "Nuk u zbulua tekst në dokument",
+      "preview.diffTruncated": "Po shfaqen {shown} rreshtat e parë nga {total}",
+      "preview.showAll": "Shfaq të gjitha",
       "preview.lines": "{n} rreshta",
       "preview.lang.sq": "SQ",
       "preview.lang.en": "EN",
@@ -260,6 +302,8 @@
       "stats.ocrPages.other": "{n} faqe me OCR",
       "stats.ocrImages.one": "{n} imazh i integruar",
       "stats.ocrImages.other": "{n} imazhe të integruara",
+      "stats.ocrFallback.one": "{n} faqe kaloi te Vision",
+      "stats.ocrFallback.other": "{n} faqe kaluan te Vision",
       "stats.mlxPolished": "Lëmuar me Pass 2",
 
       "models.title": "Modelet Lokale AI (MLX)",
@@ -311,7 +355,11 @@
       "toast.modelDownloaded": "Modeli është gati për OCR lokal",
       "toast.modelError": "Shkarkimi i modelit dështoi",
       "toast.batchDone": "U konvertuan {n} skedarë",
-      "toast.unsupported": "Disa skedarë u anashkaluan (format i pambështetur)"
+      "toast.unsupported": "Disa skedarë u anashkaluan (format i pambështetur)",
+      "toast.stoppedNone": "Konvertimi u ndal",
+      "toast.stoppedSaved.one": "Konvertimi u ndal — u ruajt {n} libër i përfunduar",
+      "toast.stoppedSaved.other": "Konvertimi u ndal — u ruajtën {n} libra të përfunduar",
+      "toast.previewReady": "Parapamja gati (faqet 1–3)"
     }
   };
 

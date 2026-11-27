@@ -1,5 +1,5 @@
 /* ==========================================================================
-   TextuAI v1.1.0 — Studio Controller (Zero-dependency ES2022 SPA)
+   TextuAI v1.1.1 — Studio Controller (Zero-dependency ES2022 SPA)
    ========================================================================== */
 
 (function () {
@@ -14,6 +14,8 @@
   const AUTO_COVER_MODE_KEY = "textuai.autoCoverMode";
   const COVER_THEME_KEY = "textuai.coverTheme";
   const GUIDE_SEEN_KEY = "textuai.guideSeen.v110";
+  const MAX_INITIAL_DIFF_ROWS = 1500;
+  const PROGRESS_POLL_MS = 400;
 
   const SUPPORTED_EXTENSIONS = new Set([
     "pdf", "epub", "mobi", "azw3", "rtf", "txt", "md", "markdown", "fdx",
@@ -75,6 +77,12 @@
     renameTemplate: "{Author} - {Title}",
     viewMode: "split",    // split | after | before
     isConverting: false,
+    cancelRequested: false,
+    activeRunId: null,
+    activeConvertController: null,
+    liveProgress: null,
+    diffShowAllForKey: null,
+    lastDiffContext: null,
     health: null,
     estimate: null,
     estimating: false,
@@ -98,6 +106,8 @@
   let scrollSyncSource = null;
   let estimateSeq = 0;
   let estimateAbortController = null;
+  let progressPollTimer = null;
+  let activeConversionSession = 0;
 
   /* ------------------------------------------------------------------------
      DOM References
@@ -143,12 +153,23 @@
     convertSpinner: document.getElementById("convertSpinner"),
     convertBtnLabel: document.getElementById("convertBtnLabel"),
     convertKbd: document.getElementById("convertKbd"),
+    cancelBtn: document.getElementById("cancelBtn"),
+    previewPagesBtn: document.getElementById("previewPagesBtn"),
 
     estimatorStrip: document.getElementById("estimatorStrip"),
     estimatorSummary: document.getElementById("estimatorSummary"),
     estimatorTime: document.getElementById("estimatorTime"),
     estimatorHwDot: document.getElementById("estimatorHwDot"),
     estimatorHwText: document.getElementById("estimatorHwText"),
+
+    liveProgressWrap: document.getElementById("liveProgressWrap"),
+    liveProgressBook: document.getElementById("liveProgressBook"),
+    liveProgressFilename: document.getElementById("liveProgressFilename"),
+    liveProgressMetrics: document.getElementById("liveProgressMetrics"),
+    liveProgressEngine: document.getElementById("liveProgressEngine"),
+    liveProgressPercent: document.getElementById("liveProgressPercent"),
+    stopProgressBtn: document.getElementById("stopProgressBtn"),
+    liveProgressFill: document.getElementById("liveProgressFill"),
 
     previewCoverBtn: document.getElementById("previewCoverBtn"),
     previewCoverImg: document.getElementById("previewCoverImg"),
@@ -164,6 +185,8 @@
     statsBar: document.getElementById("statsBar"),
     previewPending: document.getElementById("previewPending"),
     pendingRoute: document.getElementById("pendingRoute"),
+    pendingPreviewPagesBtn: document.getElementById("pendingPreviewPagesBtn"),
+    previewEmptyText: document.getElementById("previewEmptyText"),
     previewLoading: document.getElementById("previewLoading"),
     previewError: document.getElementById("previewError"),
     previewErrorMsg: document.getElementById("previewErrorMsg"),
@@ -175,6 +198,9 @@
     diffScrollRight: document.getElementById("diffScrollRight"),
     diffLinesLeft: document.getElementById("diffLinesLeft"),
     diffLinesRight: document.getElementById("diffLinesRight"),
+    diffTruncateBar: document.getElementById("diffTruncateBar"),
+    diffTruncateText: document.getElementById("diffTruncateText"),
+    diffShowAllBtn: document.getElementById("diffShowAllBtn"),
 
     singleView: document.getElementById("singleView"),
     singleScroll: document.getElementById("singleScroll"),
@@ -297,7 +323,7 @@
   }
 
   function getCurrentVersion() {
-    return (state.health && state.health.version) ? String(state.health.version) : "1.1.0";
+    return (state.health && state.health.version) ? String(state.health.version) : "1.1.1";
   }
 
   /* ------------------------------------------------------------------------
@@ -512,7 +538,8 @@
         status: "queued",
         result: null,
         error: null,
-        customFilename: ""
+        customFilename: "",
+        isSamplePreview: false
       });
       if (!firstAddedId) firstAddedId = id;
       added += 1;
@@ -586,10 +613,12 @@
 
     if (!hasFiles) {
       dom.estimatorStrip.classList.add("is-hidden");
+      dom.liveProgressWrap.classList.add("is-hidden");
       return;
     }
 
     renderEstimatorStrip();
+    renderLiveProgress();
     renderQueueList();
     renderConvertButton();
     renderPreview();
@@ -687,8 +716,13 @@
 
       const statusSpan = document.createElement("span");
       statusSpan.className = `queue-status-text is-${item.status}`;
-      if (item.status === "done" && item.result && item.result.duration_ms) {
-        statusSpan.textContent = `${i18n.t("queue.status.done")} · ${formatDuration(item.result.duration_ms)}`;
+      if (item.status === "done") {
+        const doneLabel = item.isSamplePreview
+          ? i18n.t("queue.status.previewDone")
+          : i18n.t("queue.status.done");
+        statusSpan.textContent = (item.result && item.result.duration_ms)
+          ? `${doneLabel} · ${formatDuration(item.result.duration_ms)}`
+          : doneLabel;
       } else {
         statusSpan.textContent = i18n.t(`queue.status.${item.status}`);
       }
@@ -698,6 +732,21 @@
 
       const right = document.createElement("div");
       right.className = "queue-item-right";
+
+      if (item.status === "done" && item.result && item.result.output_path) {
+        const revealRowBtn = document.createElement("button");
+        revealRowBtn.type = "button";
+        revealRowBtn.className = "queue-reveal-btn";
+        revealRowBtn.title = i18n.t("queue.reveal");
+        revealRowBtn.setAttribute("aria-label", i18n.t("queue.reveal"));
+        revealRowBtn.innerHTML =
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
+        revealRowBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          revealOutputPath(item.result.output_path);
+        });
+        right.appendChild(revealRowBtn);
+      }
 
       const stateIcon = document.createElement("span");
       stateIcon.className = `queue-state-icon is-${item.status}`;
@@ -750,6 +799,7 @@
         if (state.editingRenameId === item.id) return;
         state.selectedId = item.id;
         renderQueueList();
+        renderConvertButton();
         renderPreview();
       });
 
@@ -826,17 +876,123 @@
 
   function renderConvertButton() {
     const count = state.queue.length;
+    const selected = getSelectedItem();
+    const canPreviewPages = Boolean(selected && selected.ext === "pdf" && !state.isConverting);
+
     dom.convertBtn.disabled = state.isConverting || count === 0;
     dom.convertSpinner.classList.toggle("is-hidden", !state.isConverting);
     dom.convertKbd.classList.toggle("is-hidden", state.isConverting);
+    dom.cancelBtn.classList.toggle("is-hidden", !state.isConverting);
+    dom.previewPagesBtn.disabled = !canPreviewPages;
 
     if (state.isConverting) {
       dom.convertBtnLabel.textContent = i18n.t("controls.converting");
-    } else if (count > 1) {
-      dom.convertBtnLabel.textContent = i18n.t("controls.convertBatch", { n: count });
     } else {
-      dom.convertBtnLabel.textContent = i18n.t("controls.convert");
+      const pendingCount = state.queue.filter((item) => item.status !== "done" || item.isSamplePreview).length;
+      const targetCount = pendingCount > 0 ? pendingCount : count;
+      if (targetCount > 1) {
+        dom.convertBtnLabel.textContent = i18n.t("controls.convertBatch", { n: targetCount });
+      } else {
+        dom.convertBtnLabel.textContent = i18n.t("controls.convert");
+      }
     }
+  }
+
+  /* ------------------------------------------------------------------------
+     Live Page-by-Page Progress Strip & 400ms Polling
+     ------------------------------------------------------------------------ */
+  function renderLiveProgress() {
+    if (!state.isConverting || !state.liveProgress) {
+      dom.liveProgressWrap.classList.add("is-hidden");
+      return;
+    }
+
+    const p = state.liveProgress;
+    dom.liveProgressWrap.classList.remove("is-hidden");
+
+    const bookLabel = i18n.t("progress.book", {
+      index: p.book_index || 1,
+      total: p.total_books || 1
+    });
+    dom.liveProgressBook.textContent = `${bookLabel} (`;
+    dom.liveProgressFilename.textContent = p.filename || "";
+    dom.liveProgressFilename.title = p.filename || "";
+
+    const metricParts = [];
+    const curPage = Number(p.current_page) || 0;
+    const totPages = Number(p.total_pages) || 0;
+
+    if (p.status === "cancelling") {
+      metricParts.push(i18n.t("progress.cancelling"));
+    } else if (totPages > 0) {
+      metricParts.push(i18n.t("progress.page", { current: curPage, total: totPages }));
+      if (p.stage === "cleaning") {
+        metricParts.push(i18n.t("progress.cleaning"));
+      } else if (p.stage === "exporting") {
+        metricParts.push(i18n.t("progress.exporting"));
+      } else {
+        const avg = Number(p.avg_sec_per_page) || 0;
+        const eta = Number(p.eta_seconds) || 0;
+        if (avg > 0) {
+          metricParts.push(i18n.t("progress.avgPerPage", { sec: avg.toFixed(1) }));
+        }
+        if (eta > 0) {
+          metricParts.push(i18n.t("progress.eta", { time: formatEstimateSeconds(eta) }));
+        }
+      }
+    } else {
+      metricParts.push(i18n.t("progress.starting"));
+    }
+
+    dom.liveProgressMetrics.textContent = `) · ${metricParts.join(" · ")}`;
+
+    const engineName = String(p.active_engine || "digital").toUpperCase();
+    dom.liveProgressEngine.textContent = engineName;
+
+    const pct = Math.max(0, Math.min(100, Math.round(Number(p.percent) || 0)));
+    dom.liveProgressPercent.textContent = `${pct}%`;
+    dom.liveProgressFill.style.width = `${Math.max(2, pct)}%`;
+  }
+
+  function stopProgressPolling() {
+    if (progressPollTimer !== null) {
+      clearInterval(progressPollTimer);
+      progressPollTimer = null;
+    }
+  }
+
+  function startProgressPolling(runId) {
+    stopProgressPolling();
+
+    const pollOnce = async () => {
+      if (!state.isConverting || state.activeRunId !== runId || state.cancelRequested) {
+        return;
+      }
+      try {
+        const res = await fetch(`/api/progress/${encodeURIComponent(runId)}`);
+        if (!res.ok) return;
+        const snap = await res.json();
+        if (!state.isConverting || state.activeRunId !== runId || state.cancelRequested) {
+          return;
+        }
+        const prev = state.liveProgress || {};
+        if (snap && snap.status && snap.status !== "pending") {
+          state.liveProgress = {
+            ...prev,
+            ...snap,
+            filename: snap.filename || prev.filename || "",
+            book_index: snap.book_index || prev.book_index || 1,
+            total_books: snap.total_books || prev.total_books || 1
+          };
+          renderLiveProgress();
+        }
+      } catch (_) {
+        // Transient polling error; retry on next 400ms tick
+      }
+    };
+
+    progressPollTimer = setInterval(pollOnce, PROGRESS_POLL_MS);
+    pollOnce();
   }
 
   /* ------------------------------------------------------------------------
@@ -909,6 +1065,7 @@
       dom.previewLangBadge.classList.add("is-hidden");
       dom.previewOcrBadge.classList.add("is-hidden");
       dom.statsBar.classList.add("is-hidden");
+      dom.pendingPreviewPagesBtn.classList.add("is-hidden");
       setPreviewActionsEnabled(false, false);
       showPreviewStage("pending");
       return;
@@ -980,6 +1137,8 @@
         ? `${item.customFilename}.${state.outputFormat}`
         : `.${state.outputFormat}`;
       dom.pendingRoute.textContent = `${item.name}  →  ${targetHint}`;
+      const showPendingPreview = item.ext === "pdf" && !state.isConverting;
+      dom.pendingPreviewPagesBtn.classList.toggle("is-hidden", !showPendingPreview);
       showPreviewStage("pending");
       return;
     }
@@ -989,14 +1148,24 @@
     setPreviewActionsEnabled(true, Boolean(res.output_path));
     renderStatsBar(res.stats);
 
-    const beforeText = typeof res.before_text === "string" ? res.before_text : "";
+    const rawBefore = typeof res.before_text === "string" ? res.before_text : "";
     const afterText = typeof res.after_text === "string" ? res.after_text : "";
+    const beforeText = rawBefore.trim().length > 0 ? rawBefore : afterText;
+
+    if (afterText.trim().length === 0 && beforeText.trim().length === 0) {
+      dom.diffTruncateBar.classList.add("is-hidden");
+      showPreviewStage("empty-text");
+      return;
+    }
+
+    const jobKey = res.job_id || item.id;
 
     if (state.viewMode === "split") {
-      renderSplitDiff(beforeText, afterText);
+      const showAll = state.diffShowAllForKey === jobKey;
+      renderSplitDiff(beforeText, afterText, showAll, jobKey);
       showPreviewStage("split");
     } else if (state.viewMode === "after") {
-      dom.singleContent.textContent = afterText;
+      dom.singleContent.textContent = afterText.trim().length > 0 ? afterText : beforeText;
       dom.singleContent.classList.toggle("is-mono", state.outputFormat === "md");
       dom.singleScroll.scrollTop = 0;
       showPreviewStage("single");
@@ -1016,6 +1185,7 @@
 
   function showPreviewStage(which) {
     dom.previewPending.classList.toggle("is-hidden", which !== "pending");
+    dom.previewEmptyText.classList.toggle("is-hidden", which !== "empty-text");
     dom.previewLoading.classList.toggle("is-hidden", which !== "loading");
     dom.previewError.classList.toggle("is-hidden", which !== "error");
     dom.splitDiffView.classList.toggle("is-hidden", which !== "split");
@@ -1030,25 +1200,26 @@
     }
 
     const chips = [];
-    const addCounter = (value, baseKey, positive) => {
+    const addCounter = (value, baseKey, positive, warn) => {
       const n = Number(value) || 0;
       if (n > 0) {
-        chips.push({ text: i18n.tPlural(baseKey, n), positive });
+        chips.push({ text: i18n.tPlural(baseKey, n), positive: Boolean(positive), warn: Boolean(warn) });
       }
     };
 
-    addCounter(stats.headers_removed, "stats.headers", true);
-    addCounter(stats.footers_removed, "stats.footers", true);
-    addCounter(stats.page_numbers_removed, "stats.pageNumbers", true);
-    addCounter(stats.hyphens_joined, "stats.hyphens", true);
-    addCounter(stats.headings_detected, "stats.headings", false);
-    addCounter(stats.footnotes_isolated, "stats.footnotes", true);
-    addCounter(stats.cross_page_joins, "stats.crossPage", true);
-    addCounter(stats.paragraphs_repaired, "stats.paragraphs", false);
-    addCounter(stats.ocr_pages, "stats.ocrPages", false);
-    addCounter(stats.ocr_embedded_images, "stats.ocrImages", false);
+    addCounter(stats.headers_removed, "stats.headers", true, false);
+    addCounter(stats.footers_removed, "stats.footers", true, false);
+    addCounter(stats.page_numbers_removed, "stats.pageNumbers", true, false);
+    addCounter(stats.hyphens_joined, "stats.hyphens", true, false);
+    addCounter(stats.headings_detected, "stats.headings", false, false);
+    addCounter(stats.footnotes_isolated, "stats.footnotes", true, false);
+    addCounter(stats.cross_page_joins, "stats.crossPage", true, false);
+    addCounter(stats.paragraphs_repaired, "stats.paragraphs", false, false);
+    addCounter(stats.ocr_pages, "stats.ocrPages", false, false);
+    addCounter(stats.ocr_embedded_images, "stats.ocrImages", false, false);
+    addCounter(stats.ocr_fallback_pages, "stats.ocrFallback", false, true);
     if (stats.mlx_polished) {
-      chips.push({ text: i18n.t("stats.mlxPolished"), positive: true });
+      chips.push({ text: i18n.t("stats.mlxPolished"), positive: true, warn: false });
     }
 
     if (chips.length === 0) {
@@ -1060,7 +1231,7 @@
     const frag = document.createDocumentFragment();
     for (const chip of chips) {
       const el = document.createElement("span");
-      el.className = "stat-chip" + (chip.positive ? " is-positive" : "");
+      el.className = "stat-chip" + (chip.warn ? " is-warn" : (chip.positive ? " is-positive" : ""));
       el.textContent = chip.text;
       frag.appendChild(el);
     }
@@ -1205,7 +1376,7 @@
     return row;
   }
 
-  function renderSplitDiff(beforeText, afterText) {
+  function renderSplitDiff(beforeText, afterText, showAll = false, jobKey = null) {
     const beforeLines = beforeText ? beforeText.split("\n") : [];
     const afterLines = afterText ? afterText.split("\n") : [];
 
@@ -1213,10 +1384,14 @@
     dom.afterStat.textContent = i18n.t("preview.lines", { n: afterLines.length });
 
     const diffRows = computeLineDiff(beforeLines, afterLines);
+    const totalRows = diffRows.length;
+    const isTruncated = !showAll && totalRows > MAX_INITIAL_DIFF_ROWS;
+    const visibleRows = isTruncated ? diffRows.slice(0, MAX_INITIAL_DIFF_ROWS) : diffRows;
+
     const leftFrag = document.createDocumentFragment();
     const rightFrag = document.createDocumentFragment();
 
-    for (const row of diffRows) {
+    for (const row of visibleRows) {
       if (row.type === "eq") {
         leftFrag.appendChild(createDiffLineEl(row.lNum, row.left, ""));
         rightFrag.appendChild(createDiffLineEl(row.rNum, row.right, ""));
@@ -1238,6 +1413,18 @@
     dom.diffLinesRight.appendChild(rightFrag);
     dom.diffScrollLeft.scrollTop = 0;
     dom.diffScrollRight.scrollTop = 0;
+
+    if (isTruncated) {
+      state.lastDiffContext = { beforeText, afterText, jobKey };
+      dom.diffTruncateText.textContent = i18n.t("preview.diffTruncated", {
+        shown: MAX_INITIAL_DIFF_ROWS.toLocaleString(),
+        total: totalRows.toLocaleString()
+      });
+      dom.diffTruncateBar.classList.remove("is-hidden");
+    } else {
+      state.lastDiffContext = null;
+      dom.diffTruncateBar.classList.add("is-hidden");
+    }
   }
 
   function setupSynchronizedScroll() {
@@ -1267,7 +1454,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     REST API — Conversion (/api/convert & /api/batch)
+     REST API — Per-Book Incremental Conversion & Instant Cancel (/api/convert)
      ------------------------------------------------------------------------ */
   function appendConversionOptions(formData) {
     formData.append("output_format", state.outputFormat);
@@ -1281,88 +1468,203 @@
     formData.append("cover_theme", state.coverTheme);
   }
 
-  async function runConversion() {
-    if (state.isConverting || state.queue.length === 0) return;
+  function requestCancelConversion() {
+    if (!state.isConverting) return;
 
-    state.editingRenameId = null;
-    state.isConverting = true;
-    const batchItems = state.queue.slice();
-    for (const item of batchItems) {
-      item.status = "converting";
-      item.error = null;
+    const runId = state.activeRunId;
+    const controller = state.activeConvertController;
+
+    state.cancelRequested = true;
+    activeConversionSession += 1;
+    stopProgressPolling();
+
+    if (runId) {
+      fetch(`/api/cancel/${encodeURIComponent(runId)}`, { method: "POST" }).catch(() => {});
     }
+    if (controller) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // Ignore abort errors
+      }
+    }
+
+    for (const item of state.queue) {
+      if (item.status === "converting") {
+        item.status = "queued";
+        item.error = null;
+      }
+    }
+
+    state.isConverting = false;
+    state.activeRunId = null;
+    state.activeConvertController = null;
+    state.liveProgress = null;
+
+    const savedCount = state.queue.filter((item) => item.status === "done").length;
+    if (savedCount > 0) {
+      showToast(i18n.tPlural("toast.stoppedSaved", savedCount));
+    } else {
+      showToast(i18n.t("toast.stoppedNone"));
+    }
+
+    renderLiveProgress();
     renderQueueList();
     renderConvertButton();
     renderPreview();
+  }
+
+  async function runConversion({ maxPages = 0, onlySelected = false } = {}) {
+    if (state.isConverting || state.queue.length === 0) return;
+
+    let targets = [];
+    if (onlySelected) {
+      const sel = getSelectedItem();
+      if (sel) targets = [sel];
+    } else {
+      const pending = state.queue.filter((item) => item.status !== "done" || item.isSamplePreview);
+      targets = pending.length > 0 ? pending : state.queue.slice();
+    }
+
+    if (targets.length === 0) return;
+
+    const sessionId = ++activeConversionSession;
+    state.editingRenameId = null;
+    state.cancelRequested = false;
+    state.isConverting = true;
+
+    // Reset only the chosen targets that are about to run back to "queued" (never mark all as fake "converting")
+    const reConvertingAll = !onlySelected && targets.length === state.queue.length && targets.every((item) => item.status === "done");
+    for (const item of targets) {
+      if (reConvertingAll || item.status === "error") {
+        item.status = "queued";
+        item.error = null;
+      }
+    }
+
+    renderQueueList();
+    renderConvertButton();
+
+    let completedInRun = 0;
 
     try {
-      if (batchItems.length === 1) {
-        const target = batchItems[0];
-        const fd = new FormData();
-        fd.append("file", target.file, target.name);
-        appendConversionOptions(fd);
-        fd.append("custom_filename", target.customFilename || "");
+      for (let idx = 0; idx < targets.length; idx++) {
+        if (state.cancelRequested || sessionId !== activeConversionSession) break;
 
-        const res = await fetch("/api/convert", { method: "POST", body: fd });
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
-        }
-        target.status = "done";
-        target.result = payload;
-        target.error = null;
-      } else {
-        const fd = new FormData();
-        const customMap = {};
-        for (const item of batchItems) {
-          fd.append("files", item.file, item.name);
-          if (item.customFilename) {
-            customMap[item.name] = item.customFilename;
-          }
-        }
-        appendConversionOptions(fd);
-        fd.append("custom_filenames_json", JSON.stringify(customMap));
+        const item = targets[idx];
+        const runId = `run_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
+        const controller = new AbortController();
 
-        const res = await fetch("/api/batch", { method: "POST", body: fd });
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+        state.activeRunId = runId;
+        state.activeConvertController = controller;
+        item.status = "converting";
+        item.error = null;
+
+        const ocrMode = getEffectiveOcrMode();
+        state.liveProgress = {
+          run_id: runId,
+          filename: item.name,
+          book_index: idx + 1,
+          total_books: targets.length,
+          current_page: 0,
+          total_pages: 0,
+          percent: 2,
+          stage: "starting",
+          status: "running",
+          active_engine: ocrMode === "off" ? "digital" : ocrMode,
+          avg_sec_per_page: 0,
+          eta_seconds: 0
+        };
+
+        renderLiveProgress();
+        renderQueueList();
+        renderConvertButton();
+        if (state.selectedId === item.id) {
+          renderPreview();
         }
 
-        const results = Array.isArray(payload.results) ? payload.results : [];
-        let okCount = 0;
-        batchItems.forEach((item, idx) => {
-          const entry = results[idx] || results.find((r) => r && r.filename === item.name);
-          if (!entry) {
-            item.status = "error";
-            item.error = "No result returned";
-          } else if (entry.error) {
-            item.status = "error";
-            item.error = String(entry.error);
-          } else {
-            item.status = "done";
-            item.result = entry;
+        startProgressPolling(runId);
+
+        try {
+          const fd = new FormData();
+          fd.append("file", item.file, item.name);
+          appendConversionOptions(fd);
+          fd.append("custom_filename", item.customFilename || "");
+          fd.append("run_id", runId);
+          fd.append("book_index", String(idx + 1));
+          fd.append("total_books", String(targets.length));
+          fd.append("max_pages", String(maxPages || 0));
+
+          const res = await fetch("/api/convert", {
+            method: "POST",
+            body: fd,
+            signal: controller.signal
+          });
+
+          if (state.cancelRequested || sessionId !== activeConversionSession || res.status === 499) {
+            item.status = "queued";
             item.error = null;
-            okCount += 1;
+            break;
           }
-        });
-        if (okCount > 0) {
-          showToast(i18n.t("toast.batchDone", { n: okCount }));
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      for (const item of batchItems) {
-        if (item.status === "converting") {
+
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(payload.detail || payload.error || `HTTP ${res.status}`);
+          }
+
+          // Instant incremental save & immediate preview for this book
+          item.status = "done";
+          item.result = payload;
+          item.error = null;
+          item.isSamplePreview = maxPages > 0;
+          completedInRun += 1;
+
+          const currentSel = getSelectedItem();
+          if (state.selectedId === item.id || !currentSel || !currentSel.result) {
+            state.selectedId = item.id;
+          }
+
+          renderQueueList();
+          renderPreview();
+        } catch (err) {
+          if (state.cancelRequested || sessionId !== activeConversionSession || (err && err.name === "AbortError")) {
+            item.status = "queued";
+            item.error = null;
+            break;
+          }
           item.status = "error";
-          item.error = msg;
+          item.error = err instanceof Error ? err.message : String(err);
+          renderQueueList();
+          if (state.selectedId === item.id) {
+            renderPreview();
+          }
+        } finally {
+          if (sessionId === activeConversionSession) {
+            stopProgressPolling();
+          }
         }
       }
     } finally {
-      state.isConverting = false;
-      renderQueueList();
-      renderConvertButton();
-      renderPreview();
+      if (sessionId === activeConversionSession) {
+        stopProgressPolling();
+        state.isConverting = false;
+        state.activeRunId = null;
+        state.activeConvertController = null;
+        state.liveProgress = null;
+
+        renderLiveProgress();
+        renderQueueList();
+        renderConvertButton();
+        renderPreview();
+
+        if (!state.cancelRequested && completedInRun > 0) {
+          if (maxPages > 0) {
+            showToast(i18n.t("toast.previewReady"));
+          } else if (targets.length > 1) {
+            showToast(i18n.t("toast.batchDone", { n: completedInRun }));
+          }
+        }
+      }
     }
   }
 
@@ -1412,21 +1714,25 @@
     document.body.removeChild(link);
   }
 
-  async function revealActiveOutput() {
-    const item = getSelectedItem();
-    if (!item || !item.result || !item.result.output_path) return;
-
+  async function revealOutputPath(outputPath) {
+    if (!outputPath) return;
     try {
       const res = await fetch("/api/reveal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: item.result.output_path })
+        body: JSON.stringify({ path: outputPath })
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       showToast(i18n.t("toast.revealed"));
     } catch (_) {
       showToast(i18n.t("toast.revealFailed"));
     }
+  }
+
+  async function revealActiveOutput() {
+    const item = getSelectedItem();
+    if (!item || !item.result || !item.result.output_path) return;
+    await revealOutputPath(item.result.output_path);
   }
 
   /* ------------------------------------------------------------------------
@@ -2155,6 +2461,7 @@
       renderUpdateSection();
       if (state.queue.length > 0) {
         renderEstimatorStrip();
+        renderLiveProgress();
         renderQueueList();
         renderConvertButton();
         renderPreview();
@@ -2376,8 +2683,20 @@
       });
     });
 
-    // Convert button
-    dom.convertBtn.addEventListener("click", runConversion);
+    // Convert, Stop, and Fast Preview 1-3 buttons
+    dom.convertBtn.addEventListener("click", () => runConversion());
+    dom.cancelBtn.addEventListener("click", requestCancelConversion);
+    dom.stopProgressBtn.addEventListener("click", requestCancelConversion);
+    dom.previewPagesBtn.addEventListener("click", () => runConversion({ maxPages: 3, onlySelected: true }));
+    dom.pendingPreviewPagesBtn.addEventListener("click", () => runConversion({ maxPages: 3, onlySelected: true }));
+
+    // Split diff "Show all" expansion button
+    dom.diffShowAllBtn.addEventListener("click", () => {
+      if (!state.lastDiffContext) return;
+      const { beforeText, afterText, jobKey } = state.lastDiffContext;
+      state.diffShowAllForKey = jobKey;
+      renderSplitDiff(beforeText, afterText, true, jobKey);
+    });
 
     // Preview view mode toggle
     dom.viewModeBtns().forEach((btn) => {

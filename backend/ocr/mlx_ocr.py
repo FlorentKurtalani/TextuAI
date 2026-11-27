@@ -12,20 +12,48 @@ import logging
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pillow_heif
 from PIL import Image, ImageOps
 
-from backend.ir import normalize_text
+from backend.ir import ConversionCancelled, normalize_text
 
 logger = logging.getLogger(__name__)
 
 pillow_heif.register_heif_opener()
+# Allow legitimate huge archival scanned pages to be opened and safely downscaled to 1600px.
+Image.MAX_IMAGE_PIXELS = None
 
 DEFAULT_MODEL_ID = "mlx-community/GLM-OCR-4bit"
-MAX_IMAGE_EDGE = 1800
+MAX_IMAGE_EDGE = 1600
+PER_PAGE_TIMEOUT_SECONDS = 25.0
+MAX_PAGE_TOKENS = 1024
+GC_EVERY_N_PAGES = 5
+THERMAL_BREATHER_SECONDS = 0.12
+
+
+class MLXRepetitionLoopError(RuntimeError):
+    """Raised when an MLX VLM enters a degenerate repetition loop on a noisy/blank page."""
+
+
+def has_repetition_loop(text: str) -> bool:
+    """Detect degenerate VLM repetition loops quickly on the trailing buffer."""
+    if len(text) < 80:
+        return False
+    tail = text[-240:]
+    # 1. Exact repeating substring of 8..48 chars occurring 4 times consecutively at tail
+    for span in range(8, min(49, len(tail) // 4 + 1)):
+        unit = tail[-span:]
+        if unit.strip() and tail.endswith(unit * 4):
+            return True
+    # 2. Same non-empty line repeated 6+ times consecutively
+    lines = [ln.strip() for ln in text.splitlines()[-10:] if ln.strip()]
+    if len(lines) >= 6 and len(set(lines[-6:])) == 1:
+        return True
+    return False
 
 MODEL_CATALOG: list[dict[str, Any]] = [
     {
@@ -182,6 +210,7 @@ class MLXModelManager:
         self._state_lock = threading.RLock()
         self._infer_lock = threading.Lock()
         self.active_model_id: str = DEFAULT_MODEL_ID
+        self._pages_since_gc: int = 0
         self._mlx_available_cache: bool | None = None
 
         # Cached loaded model state (protected by _infer_lock)
@@ -449,8 +478,37 @@ class MLXModelManager:
                     "error": str(exc),
                 }
 
-    def ocr_image(self, image_input: Path | bytes, model_id: str | None = None) -> str:
-        """Run local Apple MLX VLM OCR on an image path or raw bytes."""
+    def _maybe_clear_metal_cache_locked(self, cancel_event: threading.Event | None = None) -> None:
+        """Periodically flush MLX Metal cache & Python GC to prevent RAM growth and thermal throttling."""
+        self._pages_since_gc += 1
+        if self._pages_since_gc < GC_EVERY_N_PAGES:
+            return
+        self._pages_since_gc = 0
+        try:
+            import mlx.core as mx
+
+            if hasattr(mx, "clear_cache"):
+                mx.clear_cache()
+            elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+                mx.metal.clear_cache()
+        except Exception:
+            pass
+        gc.collect()
+        if THERMAL_BREATHER_SECONDS > 0 and not (cancel_event and cancel_event.is_set()):
+            time.sleep(THERMAL_BREATHER_SECONDS)
+
+    def ocr_image(
+        self,
+        image_input: Path | bytes,
+        model_id: str | None = None,
+        *,
+        timeout_seconds: float = PER_PAGE_TIMEOUT_SECONDS,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        """Run local Apple MLX VLM OCR with hard per-page timeout, loop guard, and cancel support."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise ConversionCancelled("Conversion cancelled by user.")
+
         if not self.is_mlx_available():
             raise RuntimeError("Apple MLX (`mlx` / `mlx-vlm`) is not available in this environment.")
 
@@ -463,7 +521,10 @@ class MLXModelManager:
         img_path, should_unlink = _prepare_image_path(image_input)
         try:
             with self._infer_lock:
-                from mlx_vlm import generate, load
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ConversionCancelled("Conversion cancelled by user.")
+
+                from mlx_vlm import load, stream_generate
                 from mlx_vlm.prompt_utils import apply_chat_template
                 from mlx_vlm.utils import load_config
 
@@ -478,22 +539,46 @@ class MLXModelManager:
                     self._processor = processor
                     self._config = config
 
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ConversionCancelled("Conversion cancelled by user.")
+
                 prompt = apply_chat_template(
                     self._processor,
                     self._config,
                     prompt_text,
                     num_images=1,
                 )
-                out = generate(
-                    self._model,
-                    self._processor,
-                    prompt,
-                    image=[str(img_path)],
-                    max_tokens=1536,
-                    temperature=0.0,
-                    verbose=False,
-                )
-                raw_text = out.text if hasattr(out, "text") else str(out)
+
+                t_start = time.perf_counter()
+                chunks: list[str] = []
+                token_count = 0
+
+                gen_kwargs: dict[str, Any] = {
+                    "image": [str(img_path)],
+                    "max_tokens": MAX_PAGE_TOKENS,
+                    "temperature": 0.0,
+                    "repetition_penalty": 1.08,
+                }
+
+                for step in stream_generate(self._model, self._processor, prompt, **gen_kwargs):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ConversionCancelled("Conversion cancelled by user.")
+                    if timeout_seconds > 0 and (time.perf_counter() - t_start) > timeout_seconds:
+                        raise TimeoutError(
+                            f"MLX OCR exceeded per-page limit ({timeout_seconds:.0f}s) on model '{target_id}'."
+                        )
+
+                    piece = step.text if hasattr(step, "text") else str(step)
+                    if piece:
+                        chunks.append(piece)
+                        token_count += 1
+                        if token_count % 16 == 0 and has_repetition_loop("".join(chunks[-120:])):
+                            raise MLXRepetitionLoopError(
+                                f"MLX repetition loop detected on model '{target_id}' after {token_count} tokens."
+                            )
+
+                raw_text = "".join(chunks)
+                self._maybe_clear_metal_cache_locked(cancel_event=cancel_event)
                 return postprocess_ocr_book_text(raw_text)
         finally:
             if should_unlink:
