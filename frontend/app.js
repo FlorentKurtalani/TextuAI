@@ -1,5 +1,5 @@
 /* ==========================================================================
-   TextuAI v1.2.0 — Studio Controller (Zero-dependency ES2022 SPA)
+   TextuAI v2.0.0 — Studio Controller (Zero-dependency ES2022 SPA)
    ========================================================================== */
 
 (function () {
@@ -8,6 +8,8 @@
   const i18n = window.TextuI18n;
   const THEME_STORAGE_KEY = "textuai.theme";
   const FORMAT_STORAGE_KEY = "textuai.outputFormat";
+  const PIPELINE_MODE_KEY = "textuai.pipelineMode";
+  const FIGURE_MODE_KEY = "textuai.figureMode";
   const RENAME_MODE_KEY = "textuai.renameMode";
   const RENAME_TEMPLATE_KEY = "textuai.renameTemplate";
   const AUTO_COVER_KEY = "textuai.autoCover";
@@ -65,6 +67,8 @@
     selectedId: null,
     editingRenameId: null,
     outputFormat: "md",   // txt | md | pdf | epub | rtf
+    pipelineMode: "cognitive", // cognitive | fast
+    figureMode: "appendix",    // appendix | inline
     cleanBookText: true,
     albanianDiacriticFix: true,
     mlxPolish: false,
@@ -77,7 +81,7 @@
     coverTheme: "dark",       // dark | light
     renameMode: "off",        // off | kindle | custom
     renameTemplate: "{Author} - {Title}",
-    viewMode: "split",    // split | after | before
+    viewMode: "split",    // split | after | before | audit
     metadataOpen: false,
     metadataBusy: false,
     isConverting: false,
@@ -138,6 +142,11 @@
     formatBtns: () => document.querySelectorAll("[data-format]"),
     pageRangeRow: document.getElementById("pageRangeRow"),
     pageRangeInput: document.getElementById("pageRangeInput"),
+    pipelineModeSeg: document.getElementById("pipelineModeSeg"),
+    pipelineModeBtns: () => document.querySelectorAll("[data-pipeline-mode]"),
+    cognitiveStatusPill: document.getElementById("cognitiveStatusPill"),
+    cognitiveStatusDot: document.getElementById("cognitiveStatusDot"),
+    cognitiveStatusText: document.getElementById("cognitiveStatusText"),
     toggleCleanBook: document.getElementById("toggleCleanBook"),
     polishSubControl: document.getElementById("polishSubControl"),
     toggleAlbanianFix: document.getElementById("toggleAlbanianFix"),
@@ -147,6 +156,8 @@
     ocrEngineBtns: () => document.querySelectorAll("[data-ocr-engine]"),
     toggleOcrProofread: document.getElementById("toggleOcrProofread"),
     toggleStructure: document.getElementById("toggleStructure"),
+    figureModeRow: document.getElementById("figureModeRow"),
+    figureModeBtns: () => document.querySelectorAll("[data-figure-mode]"),
 
     toggleAutoCover: document.getElementById("toggleAutoCover"),
     autoCoverSubControl: document.getElementById("autoCoverSubControl"),
@@ -229,6 +240,7 @@
     singleView: document.getElementById("singleView"),
     singleScroll: document.getElementById("singleScroll"),
     singleContent: document.getElementById("singleContent"),
+    auditView: document.getElementById("auditView"),
 
     dragOverlay: document.getElementById("dragOverlay"),
 
@@ -348,7 +360,16 @@
   }
 
   function getCurrentVersion() {
-    return (state.health && state.health.version) ? String(state.health.version) : "1.2.0";
+    return (state.health && state.health.version) ? String(state.health.version) : "2.0.0";
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   /* ------------------------------------------------------------------------
@@ -384,6 +405,14 @@
       if (["txt", "md", "pdf", "epub", "rtf"].includes(savedFmt)) {
         state.outputFormat = savedFmt;
       }
+      const savedPipeline = localStorage.getItem(PIPELINE_MODE_KEY);
+      if (savedPipeline === "fast" || savedPipeline === "cognitive") {
+        state.pipelineMode = savedPipeline;
+      }
+      const savedFigureMode = localStorage.getItem(FIGURE_MODE_KEY);
+      if (savedFigureMode === "appendix" || savedFigureMode === "inline") {
+        state.figureMode = savedFigureMode;
+      }
       const savedRenameMode = localStorage.getItem(RENAME_MODE_KEY);
       if (["off", "kindle", "custom"].includes(savedRenameMode)) {
         state.renameMode = savedRenameMode;
@@ -408,6 +437,8 @@
       // Ignore storage errors
     }
     renderFormatPills();
+    renderPipelineModeControls();
+    renderFigureModeControls();
     renderRenameControls();
     renderAutoCoverControls();
   }
@@ -858,6 +889,22 @@
   function renderFormatPills() {
     dom.formatBtns().forEach((btn) => {
       const active = btn.getAttribute("data-format") === state.outputFormat;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+
+  function renderPipelineModeControls() {
+    dom.pipelineModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-pipeline-mode") === state.pipelineMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+
+  function renderFigureModeControls() {
+    dom.figureModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-figure-mode") === state.figureMode;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", String(active));
     });
@@ -1527,6 +1574,13 @@
     const afterText = typeof res.after_text === "string" ? res.after_text : "";
     const beforeText = rawBefore.trim().length > 0 ? rawBefore : afterText;
 
+    if (state.viewMode === "audit") {
+      dom.diffTruncateBar.classList.add("is-hidden");
+      renderAiAudit(res);
+      showPreviewStage("audit");
+      return;
+    }
+
     if (afterText.trim().length === 0 && beforeText.trim().length === 0) {
       dom.diffTruncateBar.classList.add("is-hidden");
       showPreviewStage("empty-text");
@@ -1565,6 +1619,605 @@
     dom.previewError.classList.toggle("is-hidden", which !== "error");
     dom.splitDiffView.classList.toggle("is-hidden", which !== "split");
     dom.singleView.classList.toggle("is-hidden", which !== "single");
+    dom.auditView.classList.toggle("is-hidden", which !== "audit");
+  }
+
+  /* ------------------------------------------------------------------------
+     v2.0.0 Cognitive AI Audit Report Renderer (Safe DOM Construction)
+     ------------------------------------------------------------------------ */
+  function extractEvidenceEntry(evidenceMap, keys) {
+    if (!evidenceMap || typeof evidenceMap !== "object") return null;
+    for (const key of keys) {
+      const entry = evidenceMap[key];
+      if (entry != null) return entry;
+    }
+    return null;
+  }
+
+  function formatEvidencePage(entry) {
+    if (entry == null) return { pageLabel: "", quote: "" };
+    if (typeof entry === "number" && Number.isFinite(entry) && entry > 0) {
+      return { pageLabel: i18n.t("audit.pageBadge", { n: entry }), quote: "" };
+    }
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (!trimmed) return { pageLabel: "", quote: "" };
+      const numMatch = trimmed.match(/^\d+$/);
+      if (numMatch) {
+        return { pageLabel: i18n.t("audit.pageBadge", { n: Number(trimmed) }), quote: "" };
+      }
+      return { pageLabel: trimmed, quote: "" };
+    }
+    if (typeof entry === "object") {
+      const rawPage = entry.page ?? entry.source_page ?? entry.page_num ?? entry.p;
+      const pageLabel = (rawPage != null && String(rawPage).trim() !== "")
+        ? (Number.isFinite(Number(rawPage))
+          ? i18n.t("audit.pageBadge", { n: Number(rawPage) })
+          : String(rawPage).trim())
+        : "";
+      const quote = String(entry.quote || entry.snippet || entry.text || entry.evidence || "").trim();
+      return { pageLabel, quote };
+    }
+    return { pageLabel: "", quote: "" };
+  }
+
+  function createAuditCard(titleText, badgeText, badgeClass, subtitleText) {
+    const card = document.createElement("section");
+    card.className = "audit-card";
+
+    const header = document.createElement("div");
+    header.className = "audit-card-header";
+
+    const heading = document.createElement("div");
+    heading.className = "audit-card-heading";
+
+    const titleEl = document.createElement("h3");
+    titleEl.className = "audit-card-title";
+    titleEl.textContent = titleText;
+    heading.appendChild(titleEl);
+
+    if (subtitleText) {
+      const subEl = document.createElement("p");
+      subEl.className = "audit-card-subtitle";
+      subEl.textContent = subtitleText;
+      heading.appendChild(subEl);
+    }
+
+    header.appendChild(heading);
+
+    if (badgeText) {
+      const badge = document.createElement("span");
+      badge.className = "audit-pill" + (badgeClass ? ` ${badgeClass}` : "");
+      badge.textContent = badgeText;
+      header.appendChild(badge);
+    }
+
+    const body = document.createElement("div");
+    body.className = "audit-card-body";
+
+    card.appendChild(header);
+    card.appendChild(body);
+    return { card, body };
+  }
+
+  function renderAiAudit(result) {
+    dom.auditView.innerHTML = "";
+    dom.auditView.scrollTop = 0;
+
+    if (!result || typeof result !== "object") {
+      const emptyWrap = document.createElement("div");
+      emptyWrap.className = "audit-stack";
+      const p = document.createElement("p");
+      p.className = "audit-empty";
+      p.textContent = i18n.t("audit.noAuditData");
+      emptyWrap.appendChild(p);
+      dom.auditView.appendChild(emptyWrap);
+      return;
+    }
+
+    const audit = (result.ai_audit && typeof result.ai_audit === "object") ? result.ai_audit : {};
+    const colophon = (result.colophon && typeof result.colophon === "object") ? result.colophon : {};
+    const meta = (result.metadata && typeof result.metadata === "object") ? result.metadata : {};
+    const stats = (result.stats && typeof result.stats === "object") ? result.stats : {};
+
+    const colophonFields = (audit.colophon_fields && typeof audit.colophon_fields === "object")
+      ? audit.colophon_fields
+      : {};
+    const colophonEvidence = (audit.colophon_evidence && typeof audit.colophon_evidence === "object")
+      ? audit.colophon_evidence
+      : ((colophon.evidence && typeof colophon.evidence === "object") ? colophon.evidence : {});
+
+    const stack = document.createElement("div");
+    stack.className = "audit-stack";
+
+    // ----------------------------------------------------------------------
+    // 1. Book Profile & Colophon Card
+    // ----------------------------------------------------------------------
+    const profileFields = [
+      {
+        labelKey: "audit.field.title",
+        value: colophonFields.title || colophon.title || meta.title || "",
+        evKeys: ["title"]
+      },
+      {
+        labelKey: "audit.field.subtitle",
+        value: colophonFields.subtitle || colophon.subtitle || meta.subtitle || "",
+        evKeys: ["subtitle"]
+      },
+      {
+        labelKey: "audit.field.author",
+        value: colophonFields.author || colophon.author || meta.author || "",
+        evKeys: ["author"]
+      },
+      {
+        labelKey: "audit.field.translator",
+        value: colophonFields.translator || colophon.translator || meta.translator || "",
+        evKeys: ["translator"]
+      },
+      {
+        labelKey: "audit.field.editor",
+        value: colophonFields.editor || colophon.editor || meta.editor || "",
+        evKeys: ["editor"]
+      },
+      {
+        labelKey: "audit.field.lektor",
+        value: colophonFields.proofreader_lektor || colophonFields.lektor || colophonFields.proofreader || colophon.proofreader_lektor || meta.proofreader || "",
+        evKeys: ["proofreader_lektor", "lektor", "proofreader"]
+      },
+      {
+        labelKey: "audit.field.publisher",
+        value: colophonFields.publisher || colophon.publisher || meta.publisher || "",
+        evKeys: ["publisher"]
+      },
+      {
+        labelKey: "audit.field.year",
+        value: colophonFields.year || colophon.year || meta.year || "",
+        evKeys: ["year"]
+      }
+    ];
+
+    const colophonBadge = colophon.genre
+      ? String(colophon.genre)
+      : (meta.language ? String(meta.language).toUpperCase() : "");
+    const card1 = createAuditCard(i18n.t("audit.colophonTitle"), colophonBadge, "");
+
+    const hasAnyColophon = profileFields.some((f) => String(f.value || "").trim().length > 0);
+    if (!hasAnyColophon) {
+      const emptyP = document.createElement("p");
+      emptyP.className = "audit-empty";
+      emptyP.textContent = i18n.t("audit.colophonEmpty");
+      card1.body.appendChild(emptyP);
+    } else {
+      const grid = document.createElement("div");
+      grid.className = "audit-colophon-grid";
+      for (const field of profileFields) {
+        const itemEl = document.createElement("div");
+        itemEl.className = "audit-colophon-item";
+
+        const top = document.createElement("div");
+        top.className = "audit-colophon-top";
+
+        const keyEl = document.createElement("span");
+        keyEl.className = "audit-colophon-key";
+        keyEl.textContent = i18n.t(field.labelKey);
+        top.appendChild(keyEl);
+
+        const evRaw = extractEvidenceEntry(colophonEvidence, field.evKeys);
+        const { pageLabel, quote } = formatEvidencePage(evRaw);
+        if (pageLabel) {
+          const cite = document.createElement("span");
+          cite.className = "audit-page-cite";
+          cite.textContent = pageLabel;
+          if (quote) cite.title = quote;
+          top.appendChild(cite);
+        }
+
+        const valStr = String(field.value || "").trim();
+        const valEl = document.createElement("span");
+        valEl.className = "audit-colophon-val" + (valStr ? "" : " is-muted");
+        valEl.textContent = valStr || "—";
+        if (quote) valEl.title = quote;
+
+        itemEl.appendChild(top);
+        itemEl.appendChild(valEl);
+        grid.appendChild(itemEl);
+      }
+      card1.body.appendChild(grid);
+    }
+    stack.appendChild(card1.card);
+
+    // ----------------------------------------------------------------------
+    // 2. 90/9/1 Escalation Summary Strip
+    // ----------------------------------------------------------------------
+    const activeMode = String(audit.mode || result.pipeline_mode || state.pipelineMode || "fast").toLowerCase();
+    const isCognitive = activeMode === "cognitive";
+    const modeDisplay = isCognitive ? i18n.t("controls.modeCognitive") : i18n.t("controls.modeFast");
+    const rawLlm = String(audit.llm_engine || "").trim();
+    const llmDisplay = (!rawLlm || rawLlm === "none") ? i18n.t("audit.llmDeterministic") : rawLlm;
+    const visionPages = Number.isFinite(Number(audit.pages_vision))
+      ? Number(audit.pages_vision)
+      : (Number(stats.ocr_pages) || 0);
+    const mlxPages = Number(audit.pages_mlx_reread) || 0;
+    const mlxCrops = Number(audit.crops_mlx_reread) || 0;
+    const mlxDisplay = (mlxPages > 0 || mlxCrops > 0)
+      ? i18n.t("audit.mlxPagesCrops", { pages: mlxPages, crops: mlxCrops })
+      : "0";
+    const llmRepaired = Number(audit.sentences_llm_repaired) || 0;
+    const glossaryCount = Number(audit.protected_glossary_count) || 0;
+
+    const card2 = createAuditCard(
+      i18n.t("audit.escalationTitle"),
+      modeDisplay,
+      isCognitive ? "is-accent" : ""
+    );
+
+    const metricsGrid = document.createElement("div");
+    metricsGrid.className = "audit-metrics-grid";
+
+    const escalationMetrics = [
+      { label: i18n.t("audit.metric.pipeline"), value: modeDisplay, cls: isCognitive ? "is-accent" : "" },
+      { label: i18n.t("audit.metric.llm"), value: llmDisplay, cls: rawLlm && rawLlm !== "none" ? "is-ok" : "" },
+      { label: i18n.t("audit.metric.visionPages"), value: String(visionPages), cls: "" },
+      { label: i18n.t("audit.metric.mlxRereads"), value: mlxDisplay, cls: "" },
+      { label: i18n.t("audit.metric.llmRepaired"), value: String(llmRepaired), cls: llmRepaired > 0 ? "is-ok" : "" },
+      { label: i18n.t("audit.metric.glossary"), value: String(glossaryCount), cls: "" }
+    ];
+
+    for (const metric of escalationMetrics) {
+      const tile = document.createElement("div");
+      tile.className = "audit-metric-tile";
+
+      const lbl = document.createElement("span");
+      lbl.className = "audit-metric-label";
+      lbl.textContent = metric.label;
+
+      const val = document.createElement("span");
+      val.className = "audit-metric-value" + (metric.cls ? ` ${metric.cls}` : "");
+      val.textContent = metric.value;
+      val.title = metric.value;
+
+      tile.appendChild(lbl);
+      tile.appendChild(val);
+      metricsGrid.appendChild(tile);
+    }
+
+    card2.body.appendChild(metricsGrid);
+    stack.appendChild(card2.card);
+
+    // ----------------------------------------------------------------------
+    // 3. Accepted OCR Corrections List
+    // ----------------------------------------------------------------------
+    const acceptedEdits = Array.isArray(audit.accepted_edits) ? audit.accepted_edits : [];
+    const card3 = createAuditCard(
+      i18n.t("audit.acceptedTitle"),
+      String(acceptedEdits.length),
+      acceptedEdits.length > 0 ? "is-ok" : ""
+    );
+
+    if (acceptedEdits.length === 0) {
+      const emptyP = document.createElement("p");
+      emptyP.className = "audit-empty";
+      emptyP.textContent = i18n.t("audit.acceptedEmpty");
+      card3.body.appendChild(emptyP);
+    } else {
+      const list = document.createElement("div");
+      list.className = "audit-edit-list";
+      for (const edit of acceptedEdits) {
+        if (!edit || typeof edit !== "object") continue;
+        const beforeStr = String(edit.before ?? edit.original ?? edit.from ?? "").trim();
+        const afterStr = String(edit.after ?? edit.replacement ?? edit.corrected ?? edit.to ?? "").trim();
+        if (!beforeStr && !afterStr) continue;
+
+        const row = document.createElement("div");
+        row.className = "audit-edit-row";
+
+        const pair = document.createElement("div");
+        pair.className = "audit-edit-pair";
+
+        const beforeTok = document.createElement("span");
+        beforeTok.className = "audit-token is-before";
+        beforeTok.textContent = beforeStr;
+
+        const arrow = document.createElement("span");
+        arrow.className = "audit-arrow";
+        arrow.textContent = "→";
+
+        const afterTok = document.createElement("span");
+        afterTok.className = "audit-token is-after";
+        afterTok.textContent = afterStr;
+
+        pair.appendChild(beforeTok);
+        pair.appendChild(arrow);
+        pair.appendChild(afterTok);
+        row.appendChild(pair);
+
+        const metaWrap = document.createElement("div");
+        metaWrap.className = "audit-edit-meta";
+
+        const pageVal = edit.page ?? edit.page_num;
+        if (pageVal != null && String(pageVal).trim() !== "") {
+          const pBadge = document.createElement("span");
+          pBadge.className = "audit-page-cite";
+          pBadge.textContent = Number.isFinite(Number(pageVal))
+            ? i18n.t("audit.pageBadge", { n: Number(pageVal) })
+            : String(pageVal);
+          metaWrap.appendChild(pBadge);
+        }
+
+        const ruleStr = String(edit.rule || edit.source || edit.engine || edit.reason || "").trim();
+        if (ruleStr) {
+          const rTag = document.createElement("span");
+          rTag.className = "audit-rule-tag";
+          rTag.textContent = ruleStr;
+          metaWrap.appendChild(rTag);
+        }
+
+        if (metaWrap.childNodes.length > 0) {
+          row.appendChild(metaWrap);
+        }
+        list.appendChild(row);
+      }
+      card3.body.appendChild(list);
+    }
+    stack.appendChild(card3.card);
+
+    // ----------------------------------------------------------------------
+    // 4. EditVeto Blocked Rewrites Card
+    // ----------------------------------------------------------------------
+    const vetoedEdits = Array.isArray(audit.vetoed_edits) ? audit.vetoed_edits : [];
+    const vetoBadgeText = vetoedEdits.length > 0
+      ? i18n.t("audit.vetoBlockedCount", { n: vetoedEdits.length })
+      : i18n.t("audit.vetoZeroBadge");
+    const vetoBadgeClass = vetoedEdits.length > 0 ? "is-warn" : "is-ok";
+
+    const card4 = createAuditCard(
+      i18n.t("audit.vetoTitle"),
+      vetoBadgeText,
+      vetoBadgeClass,
+      i18n.t("audit.vetoSubtitle")
+    );
+
+    if (vetoedEdits.length === 0) {
+      const emptyP = document.createElement("p");
+      emptyP.className = "audit-empty";
+      emptyP.textContent = i18n.t("audit.vetoEmpty");
+      card4.body.appendChild(emptyP);
+    } else {
+      const list = document.createElement("div");
+      list.className = "audit-edit-list";
+
+      for (const veto of vetoedEdits) {
+        if (!veto || typeof veto !== "object") continue;
+        const origStr = String(veto.before ?? veto.original ?? veto.preserved ?? "").trim();
+        const attemptStr = String(veto.attempted ?? veto.after ?? veto.proposed ?? veto.candidate ?? "").trim();
+        const reasonStr = String(veto.reason ?? veto.veto_reason ?? veto.rule ?? "").trim();
+        const pageVal = veto.page ?? veto.page_num;
+
+        const row = document.createElement("div");
+        row.className = "audit-veto-row";
+
+        const compare = document.createElement("div");
+        compare.className = "audit-veto-compare";
+
+        if (origStr) {
+          const origLbl = document.createElement("span");
+          origLbl.className = "audit-veto-tag-label";
+          origLbl.textContent = i18n.t("audit.vetoPreserved");
+          compare.appendChild(origLbl);
+
+          const origTok = document.createElement("span");
+          origTok.className = "audit-token is-preserved";
+          origTok.textContent = origStr;
+          compare.appendChild(origTok);
+        }
+
+        if (attemptStr) {
+          const attLbl = document.createElement("span");
+          attLbl.className = "audit-veto-tag-label";
+          attLbl.textContent = i18n.t("audit.vetoAttempted");
+          compare.appendChild(attLbl);
+
+          const attTok = document.createElement("span");
+          attTok.className = "audit-token is-blocked";
+          attTok.textContent = attemptStr;
+          compare.appendChild(attTok);
+        }
+
+        row.appendChild(compare);
+
+        if (reasonStr || (pageVal != null && String(pageVal).trim() !== "")) {
+          const footer = document.createElement("div");
+          footer.className = "audit-veto-footer";
+
+          if (reasonStr) {
+            const rEl = document.createElement("span");
+            rEl.className = "audit-veto-reason";
+            rEl.textContent = reasonStr;
+            footer.appendChild(rEl);
+          }
+
+          if (pageVal != null && String(pageVal).trim() !== "") {
+            const pBadge = document.createElement("span");
+            pBadge.className = "audit-page-cite";
+            pBadge.textContent = Number.isFinite(Number(pageVal))
+              ? i18n.t("audit.pageBadge", { n: Number(pageVal) })
+              : String(pageVal);
+            footer.appendChild(pBadge);
+          }
+
+          row.appendChild(footer);
+        }
+
+        list.appendChild(row);
+      }
+
+      card4.body.appendChild(list);
+    }
+    stack.appendChild(card4.card);
+
+    // ----------------------------------------------------------------------
+    // 5. Structure, TOC & Figures Audit Card
+    // ----------------------------------------------------------------------
+    const tocVerified = Number(audit.toc_links_verified) || 0;
+    const tocTotal = Number(audit.toc_links_total) || 0;
+    const figuresLinked = Number(audit.figures_linked) || 0;
+    const tablesStructured = Number(audit.tables_structured) || 0;
+    const tablesRasterized = Number(audit.tables_rasterized) || 0;
+    const effectiveFigureMode = String(result.figure_mode || state.figureMode || "appendix").toLowerCase();
+    const figModeText = effectiveFigureMode === "inline"
+      ? i18n.t("controls.figuresInline")
+      : i18n.t("controls.figuresAppendix");
+
+    const tocStatusClass = tocTotal > 0
+      ? (tocVerified === tocTotal ? "is-ok" : "is-warn")
+      : "";
+    const card5 = createAuditCard(
+      i18n.t("audit.structureTitle"),
+      `${tocVerified} / ${tocTotal} TOC`,
+      tocStatusClass
+    );
+
+    const structGrid = document.createElement("div");
+    structGrid.className = "audit-structure-strip";
+
+    const structMetrics = [
+      {
+        label: i18n.t("audit.tocLinksVerified"),
+        value: `${tocVerified} / ${tocTotal}`,
+        cls: tocTotal > 0 && tocVerified === tocTotal ? "is-ok" : ""
+      },
+      {
+        label: i18n.t("audit.figuresLinked"),
+        value: `${figuresLinked} · ${figModeText}`,
+        cls: figuresLinked > 0 ? "is-ok" : ""
+      },
+      {
+        label: i18n.t("audit.tablesStructured"),
+        value: String(tablesStructured),
+        cls: ""
+      },
+      {
+        label: i18n.t("audit.tablesRasterized"),
+        value: String(tablesRasterized),
+        cls: ""
+      }
+    ];
+
+    for (const metric of structMetrics) {
+      const tile = document.createElement("div");
+      tile.className = "audit-metric-tile";
+
+      const lbl = document.createElement("span");
+      lbl.className = "audit-metric-label";
+      lbl.textContent = metric.label;
+
+      const val = document.createElement("span");
+      val.className = "audit-metric-value" + (metric.cls ? ` ${metric.cls}` : "");
+      val.textContent = metric.value;
+
+      tile.appendChild(lbl);
+      tile.appendChild(val);
+      structGrid.appendChild(tile);
+    }
+    card5.body.appendChild(structGrid);
+
+    // Recovered Headings sub-section
+    const recoveredHeadings = Array.isArray(audit.recovered_headings) ? audit.recovered_headings : [];
+    const headingsSub = document.createElement("div");
+    headingsSub.className = "audit-subblock";
+
+    const headingsLbl = document.createElement("span");
+    headingsLbl.className = "audit-subblock-label";
+    headingsLbl.textContent = `${i18n.t("audit.recoveredHeadings")} (${recoveredHeadings.length})`;
+    headingsSub.appendChild(headingsLbl);
+
+    if (recoveredHeadings.length === 0) {
+      const emptyH = document.createElement("p");
+      emptyH.className = "audit-empty";
+      emptyH.textContent = i18n.t("audit.recoveredHeadingsEmpty");
+      headingsSub.appendChild(emptyH);
+    } else {
+      const hList = document.createElement("div");
+      hList.className = "audit-headings-list";
+
+      for (const h of recoveredHeadings) {
+        const chip = document.createElement("span");
+        chip.className = "audit-heading-chip";
+
+        if (typeof h === "string") {
+          const txt = document.createElement("span");
+          txt.textContent = h;
+          chip.appendChild(txt);
+        } else if (h && typeof h === "object") {
+          const lvl = Number(h.level) || 0;
+          if (lvl > 0) {
+            const lvlSpan = document.createElement("span");
+            lvlSpan.className = "audit-heading-lvl";
+            lvlSpan.textContent = `H${lvl}`;
+            chip.appendChild(lvlSpan);
+          }
+
+          const titleTxt = document.createElement("span");
+          titleTxt.textContent = String(h.text || h.title || "").trim();
+          chip.appendChild(titleTxt);
+
+          const hPage = h.page ?? h.page_num;
+          if (hPage != null && String(hPage).trim() !== "") {
+            const pSpan = document.createElement("span");
+            pSpan.className = "audit-page-cite";
+            pSpan.textContent = Number.isFinite(Number(hPage))
+              ? i18n.t("audit.pageBadge", { n: Number(hPage) })
+              : String(hPage);
+            chip.appendChild(pSpan);
+          }
+        }
+
+        if (chip.childNodes.length > 0) {
+          hList.appendChild(chip);
+        }
+      }
+      headingsSub.appendChild(hList);
+    }
+    card5.body.appendChild(headingsSub);
+
+    // Advisory Notes sub-section (if present)
+    const advisoryNotes = [];
+    if (Array.isArray(audit.advisory_notes)) {
+      for (const n of audit.advisory_notes) {
+        const s = typeof n === "string" ? n.trim() : (n && typeof n === "object" ? String(n.text || n.note || n.message || "").trim() : "");
+        if (s) advisoryNotes.push(s);
+      }
+    }
+    if (Array.isArray(colophon.special_notes)) {
+      for (const n of colophon.special_notes) {
+        const s = typeof n === "string" ? n.trim() : (n && typeof n === "object" ? String(n.text || n.note || n.message || "").trim() : "");
+        if (s && !advisoryNotes.includes(s)) advisoryNotes.push(s);
+      }
+    }
+
+    if (advisoryNotes.length > 0) {
+      const notesSub = document.createElement("div");
+      notesSub.className = "audit-subblock";
+
+      const notesLbl = document.createElement("span");
+      notesLbl.className = "audit-subblock-label";
+      notesLbl.textContent = i18n.t("audit.advisoryNotes");
+      notesSub.appendChild(notesLbl);
+
+      const ul = document.createElement("ul");
+      ul.className = "audit-notes-list";
+      for (const note of advisoryNotes) {
+        const li = document.createElement("li");
+        li.className = "audit-note-item";
+        li.textContent = note;
+        ul.appendChild(li);
+      }
+      notesSub.appendChild(ul);
+      card5.body.appendChild(notesSub);
+    }
+
+    stack.appendChild(card5.card);
+    dom.auditView.appendChild(stack);
   }
 
   function renderStatsBar(stats) {
@@ -1836,6 +2489,8 @@
      ------------------------------------------------------------------------ */
   function appendConversionOptions(formData) {
     formData.append("output_format", state.outputFormat);
+    formData.append("pipeline_mode", state.pipelineMode);
+    formData.append("figure_mode", state.figureMode);
     formData.append("clean_book_text", String(state.cleanBookText));
     formData.append("albanian_diacritic_fix", String(state.cleanBookText && state.albanianDiacriticFix));
     formData.append("ocr_mode", getEffectiveOcrMode());
@@ -2155,6 +2810,49 @@
     }
   }
 
+  function formatShortOllamaModel(rawModel) {
+    const clean = String(rawModel || "").trim();
+    if (!clean) return "gemma4";
+    return clean.replace(/:latest$/i, "");
+  }
+
+  function renderCognitiveStatusPill() {
+    if (!dom.cognitiveStatusPill || !dom.cognitiveStatusDot || !dom.cognitiveStatusText) return;
+    dom.cognitiveStatusDot.classList.remove("is-ready", "is-downloading", "is-muted");
+
+    const h = state.health;
+    if (!h) {
+      dom.cognitiveStatusDot.classList.add("is-muted");
+      const text = i18n.t("status.cognitiveChecking");
+      dom.cognitiveStatusText.textContent = text;
+      dom.cognitiveStatusPill.title = text;
+      return;
+    }
+
+    if (h.ollama_available) {
+      const model = formatShortOllamaModel(h.ollama_model);
+      const label = i18n.t("status.cognitiveOllamaReady", { model });
+      dom.cognitiveStatusDot.classList.add("is-ready");
+      dom.cognitiveStatusText.textContent = label;
+      dom.cognitiveStatusPill.title = label;
+    } else if (h.mlx_available && h.model_downloaded) {
+      const label = i18n.t("status.cognitiveMlxReady");
+      dom.cognitiveStatusDot.classList.add("is-ready");
+      dom.cognitiveStatusText.textContent = label;
+      dom.cognitiveStatusPill.title = label;
+    } else if (h.mlx_available || h.vision_available !== false) {
+      const label = i18n.t("status.cognitiveVisionReady");
+      dom.cognitiveStatusDot.classList.add("is-ready");
+      dom.cognitiveStatusText.textContent = label;
+      dom.cognitiveStatusPill.title = label;
+    } else {
+      const label = i18n.t("status.cognitiveOffline");
+      dom.cognitiveStatusDot.classList.add("is-muted");
+      dom.cognitiveStatusText.textContent = label;
+      dom.cognitiveStatusPill.title = label;
+    }
+  }
+
   function renderHardwareBar() {
     const h = state.health;
     dom.updateVersionBadge.textContent = `v${getCurrentVersion()}`;
@@ -2182,6 +2880,7 @@
       // Keep last known health or null
     }
     renderMlxStatusPill();
+    renderCognitiveStatusPill();
     renderHardwareBar();
     renderUpdateSection();
     if (state.queue.length > 0) {
@@ -2895,6 +3594,7 @@
     i18n.onChange(() => {
       syncLangButtons();
       renderMlxStatusPill();
+      renderCognitiveStatusPill();
       renderHardwareBar();
       renderUpdateSection();
       if (state.queue.length > 0) {
@@ -3002,6 +3702,38 @@
         renderFormatPills();
         renderQueueList();
         renderPreview();
+      });
+    });
+
+    // Pipeline Mode selector (Fast Vision vs Cognitive AI 99.9%)
+    dom.pipelineModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-pipeline-mode");
+        if (mode === "fast" || mode === "cognitive") {
+          state.pipelineMode = mode;
+          try {
+            localStorage.setItem(PIPELINE_MODE_KEY, mode);
+          } catch (_) {
+            // Ignore
+          }
+          renderPipelineModeControls();
+        }
+      });
+    });
+
+    // Figure Mode toggle (B&W Appendix vs Inline B&W)
+    dom.figureModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-figure-mode");
+        if (mode === "appendix" || mode === "inline") {
+          state.figureMode = mode;
+          try {
+            localStorage.setItem(FIGURE_MODE_KEY, mode);
+          } catch (_) {
+            // Ignore
+          }
+          renderFigureModeControls();
+        }
       });
     });
 
@@ -3156,7 +3888,7 @@
     dom.viewModeBtns().forEach((btn) => {
       btn.addEventListener("click", () => {
         const mode = btn.getAttribute("data-view-mode");
-        if (mode === "split" || mode === "after" || mode === "before") {
+        if (mode === "split" || mode === "after" || mode === "before" || mode === "audit") {
           state.viewMode = mode;
           renderPreview();
         }
@@ -3180,6 +3912,7 @@
     i18n.applyDomTranslations(document);
     syncLangButtons();
     renderToggleSubControls();
+    renderCognitiveStatusPill();
     renderUpdateSection();
     bindEvents();
     setupDragAndDrop();

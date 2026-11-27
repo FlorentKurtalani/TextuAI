@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import charset_normalizer
 import ebooklib
@@ -146,7 +147,9 @@ def _html_to_blocks(html_str: str, *, detect_cocoa_headings: bool = False) -> tu
         if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
             blocks.append(TextBlock(kind="heading", level=int(name[1]), text=text))
         elif name == "li":
-            blocks.append(TextBlock(kind="list_item", text=text))
+            parent_list = el.find_parent(["ol", "ul"])
+            li_kind = "ordered_list_item" if (parent_list is not None and parent_list.name.lower() == "ol") else "list_item"
+            blocks.append(TextBlock(kind=li_kind, text=text))
         elif name == "blockquote":
             blocks.append(TextBlock(kind="blockquote", text=text))
         elif name == "p":
@@ -470,7 +473,7 @@ def _parse_md(path: Path) -> DocumentIR:
         ol_match = _OL_RE.match(line)
         if ol_match:
             flush_para()
-            blocks.append(TextBlock(kind="list_item", text=ol_match.group(1).strip()))
+            blocks.append(TextBlock(kind="ordered_list_item", text=ol_match.group(1).strip()))
             continue
 
         para_buf.append(line.rstrip())
@@ -555,6 +558,8 @@ def ingest_file(
     cancel_event: Any | None = None,
     max_pages: int | None = None,
     page_range: str | None = None,
+    use_vision_boxes: bool = False,
+    extract_figures: bool = True,
 ) -> DocumentIR:
     """Ingest any supported document or image into a normalized `DocumentIR`."""
     file_path = Path(path)
@@ -574,6 +579,8 @@ def ingest_file(
             cancel_event=cancel_event,
             max_pages=max_pages,
             page_range=page_range,
+            use_vision_boxes=use_vision_boxes,
+            extract_figures=extract_figures,
         )
     if progress_callback is not None:
         progress_callback(1, 1, "ocr" if ext in IMAGE_EXTENSIONS else "analyzing")

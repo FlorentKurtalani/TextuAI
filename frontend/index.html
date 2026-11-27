@@ -132,6 +132,21 @@
                 />
               </div>
 
+              <!-- Pipeline Mode Selector (Fast Vision vs Cognitive AI 99.9%) + Live Status -->
+              <div class="control-block pipeline-block">
+                <div class="control-label-row">
+                  <span class="control-label" data-i18n="controls.pipelineMode">Engine Mode</span>
+                  <span class="cognitive-status-pill" id="cognitiveStatusPill" aria-live="polite">
+                    <span class="status-dot is-muted" id="cognitiveStatusDot" aria-hidden="true"></span>
+                    <span class="cognitive-status-text" id="cognitiveStatusText" data-i18n="status.cognitiveChecking">Checking…</span>
+                  </span>
+                </div>
+                <div class="inline-seg pipeline-seg" id="pipelineModeSeg" role="radiogroup" aria-label="Pipeline mode">
+                  <button type="button" class="inline-seg-btn" data-pipeline-mode="fast" role="radio" aria-checked="false" data-i18n="controls.modeFast">Fast (Vision)</button>
+                  <button type="button" class="inline-seg-btn is-active" data-pipeline-mode="cognitive" role="radio" aria-checked="true" data-i18n="controls.modeCognitive">Cognitive AI (99.9%)</button>
+                </div>
+              </div>
+
               <!-- Core Studio Toggles -->
               <div class="toggles-group">
                 <!-- Toggle 1: Clean Book Text + Pass 2 & Albanian Diacritic Sub-toggles -->
@@ -202,6 +217,15 @@
                       <input type="checkbox" id="toggleStructure" checked />
                       <span class="switch-track"></span>
                     </label>
+                  </div>
+                </div>
+
+                <!-- Figure Mode Toggle (B&W Appendix vs Inline B&W) -->
+                <div class="figure-mode-row" id="figureModeRow" data-i18n-title="controls.figureModeTooltip">
+                  <span class="figure-mode-label" data-i18n="controls.figures">Figures</span>
+                  <div class="inline-seg figure-mode-seg" role="radiogroup" aria-label="Figure placement mode">
+                    <button type="button" class="inline-seg-btn is-active" data-figure-mode="appendix" role="radio" aria-checked="true" data-i18n="controls.figuresAppendix">B&amp;W Appendix</button>
+                    <button type="button" class="inline-seg-btn" data-figure-mode="inline" role="radio" aria-checked="false" data-i18n="controls.figuresInline">Inline B&amp;W</button>
                   </div>
                 </div>
 
@@ -337,6 +361,7 @@
               <button type="button" class="seg-btn is-active" data-view-mode="split" role="tab" aria-selected="true" data-i18n="preview.splitDiff">Split Diff</button>
               <button type="button" class="seg-btn" data-view-mode="after" role="tab" aria-selected="false" data-i18n="preview.after">After</button>
               <button type="button" class="seg-btn" data-view-mode="before" role="tab" aria-selected="false" data-i18n="preview.before">Before</button>
+              <button type="button" class="seg-btn" data-view-mode="audit" role="tab" aria-selected="false" data-i18n="preview.aiAudit">AI Audit</button>
             </div>
 
             <div class="preview-actions">
@@ -499,6 +524,9 @@
                 <article class="single-content" id="singleContent"></article>
               </div>
             </div>
+
+            <!-- AI Audit View (v2.0.0 Cognitive Transparency Report) -->
+            <div class="audit-view is-hidden" id="auditView"></div>
           </div>
         </section>
       </section>
@@ -546,7 +574,7 @@
         <div class="updates-row" id="updatesRow">
           <div class="updates-meta">
             <span class="updates-label" data-i18n="updates.title">Updates</span>
-            <span class="model-tag" id="updateVersionBadge">v1.2.0</span>
+            <span class="model-tag" id="updateVersionBadge">v2.0.0</span>
             <span class="updates-status-text" id="updateStatusText"></span>
           </div>
           <button type="button" class="hairline-btn" id="checkUpdatesBtn" data-i18n="updates.checkBtn">Check for Updates</button>
