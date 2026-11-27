@@ -118,9 +118,23 @@
                 </div>
               </div>
 
+              <!-- Compact PDF Page Range Trimmer (PDF files only) -->
+              <div class="page-range-row is-hidden" id="pageRangeRow" data-i18n-title="controls.pagesTooltip">
+                <label class="page-range-label" for="pageRangeInput" data-i18n="controls.pages">Pages</label>
+                <input
+                  type="text"
+                  id="pageRangeInput"
+                  class="hairline-input mono-input page-range-input"
+                  placeholder="e.g. 5–312"
+                  data-i18n-placeholder="controls.pagesPlaceholder"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+
               <!-- Core Studio Toggles -->
               <div class="toggles-group">
-                <!-- Toggle 1: Clean Book Text + Pass 2 Sub-toggle -->
+                <!-- Toggle 1: Clean Book Text + Pass 2 & Albanian Diacritic Sub-toggles -->
                 <div class="toggle-item">
                   <div class="toggle-row">
                     <label class="toggle-meta" for="toggleCleanBook">
@@ -132,7 +146,14 @@
                       <span class="switch-track"></span>
                     </label>
                   </div>
-                  <div class="sub-control" id="polishSubControl">
+                  <div class="sub-control sub-control-stack" id="polishSubControl">
+                    <div class="sub-row" data-i18n-title="controls.albanianFixTooltip">
+                      <label class="sub-label" for="toggleAlbanianFix" data-i18n="controls.albanianFix">Albanian Diacritic Fix</label>
+                      <label class="switch switch-sm">
+                        <input type="checkbox" id="toggleAlbanianFix" checked />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
                     <div class="sub-row">
                       <label class="sub-label" for="toggleMlxPolish" data-i18n="controls.pass2Polish">Pass 2 Polish (MLX)</label>
                       <label class="switch switch-sm">
@@ -143,7 +164,7 @@
                   </div>
                 </div>
 
-                <!-- Toggle 2: AI OCR (MLX) + Inline 2-way selector -->
+                <!-- Toggle 2: AI OCR (MLX) + Inline 2-way selector & OCR Proofread -->
                 <div class="toggle-item">
                   <div class="toggle-row">
                     <label class="toggle-meta" for="toggleOcr">
@@ -155,10 +176,17 @@
                       <span class="switch-track"></span>
                     </label>
                   </div>
-                  <div class="sub-control" id="ocrEngineSubControl">
+                  <div class="sub-control sub-control-stack" id="ocrEngineSubControl">
                     <div class="inline-seg" role="radiogroup" aria-label="OCR Engine">
                       <button type="button" class="inline-seg-btn is-active" data-ocr-engine="mlx" role="radio" aria-checked="true" data-i18n="controls.deepAi">Deep AI (MLX)</button>
                       <button type="button" class="inline-seg-btn" data-ocr-engine="vision" role="radio" aria-checked="false" data-i18n="controls.instantVision">Instant (Vision)</button>
+                    </div>
+                    <div class="sub-row" data-i18n-title="controls.ocrProofreadTooltip">
+                      <label class="sub-label" for="toggleOcrProofread" data-i18n="controls.ocrProofread">OCR Proofread</label>
+                      <label class="switch switch-sm">
+                        <input type="checkbox" id="toggleOcrProofread" />
+                        <span class="switch-track"></span>
+                      </label>
                     </div>
                   </div>
                 </div>
@@ -302,6 +330,7 @@
               <h2 class="preview-title" id="previewTitle">—</h2>
               <span class="meta-badge is-hidden" id="previewLangBadge">EN</span>
               <span class="meta-badge meta-badge-subtle is-hidden" id="previewOcrBadge">MLX</span>
+              <span class="meta-badge kindle-badge is-hidden" id="kindleReadyBadge" data-i18n="preview.kindleReady">Kindle-Ready ✓</span>
             </div>
 
             <div class="seg-pill view-seg" role="tablist" aria-label="Preview mode">
@@ -311,6 +340,15 @@
             </div>
 
             <div class="preview-actions">
+              <button type="button" class="hairline-btn" id="metadataBtn" disabled aria-expanded="false" aria-controls="metadataDrawer" data-i18n-title="metadata.btnTooltip">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" />
+                  <path d="M8.5 7h7M8.5 11h5" />
+                </svg>
+                <span data-i18n="metadata.btn">Metadata</span>
+              </button>
+
               <button type="button" class="hairline-btn" id="copyBtn" disabled data-i18n-title="preview.copyTooltip">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="9" y="9" width="13" height="13" rx="2.5" />
@@ -332,6 +370,58 @@
                 </svg>
                 <span data-i18n="preview.reveal">Reveal in Finder</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Collapsible Book Metadata Drawer -->
+          <div class="metadata-drawer is-hidden" id="metadataDrawer" aria-label="Book Metadata">
+            <div class="metadata-grid">
+              <div class="meta-field">
+                <label class="meta-field-label" for="metaTitle" data-i18n="metadata.title">Title</label>
+                <input type="text" id="metaTitle" class="hairline-input" placeholder="Book title" data-i18n-placeholder="metadata.titlePlaceholder" autocomplete="off" />
+              </div>
+              <div class="meta-field">
+                <label class="meta-field-label" for="metaAuthor" data-i18n="metadata.author">Author</label>
+                <input type="text" id="metaAuthor" class="hairline-input" placeholder="Author name" data-i18n-placeholder="metadata.authorPlaceholder" autocomplete="off" />
+              </div>
+              <div class="meta-field">
+                <label class="meta-field-label" for="metaAuthorSort" data-i18n="metadata.authorSort">Author Sort (file-as)</label>
+                <input type="text" id="metaAuthorSort" class="hairline-input" placeholder="Last, First" data-i18n-placeholder="metadata.authorSortPlaceholder" autocomplete="off" />
+              </div>
+              <div class="meta-field">
+                <label class="meta-field-label" for="metaLanguage" data-i18n="metadata.language">Language</label>
+                <select id="metaLanguage" class="hairline-input meta-select">
+                  <option value="" data-i18n="metadata.langAuto">Auto</option>
+                  <option value="sq" data-i18n="metadata.langSq">Albanian (sq)</option>
+                  <option value="en" data-i18n="metadata.langEn">English (en)</option>
+                  <option value="bilingual" data-i18n="metadata.langBilingual">Bilingual (sq+en)</option>
+                </select>
+              </div>
+              <div class="meta-field">
+                <label class="meta-field-label" for="metaPublisher" data-i18n="metadata.publisher">Publisher</label>
+                <input type="text" id="metaPublisher" class="hairline-input" placeholder="Publisher name" data-i18n-placeholder="metadata.publisherPlaceholder" autocomplete="off" />
+              </div>
+              <div class="meta-field-pair">
+                <div class="meta-field meta-field-year">
+                  <label class="meta-field-label" for="metaYear" data-i18n="metadata.year">Year</label>
+                  <input type="text" id="metaYear" class="hairline-input mono-input" placeholder="YYYY" data-i18n-placeholder="metadata.yearPlaceholder" maxlength="10" autocomplete="off" />
+                </div>
+                <div class="meta-field meta-field-series">
+                  <label class="meta-field-label" for="metaSeries" data-i18n="metadata.series">Series</label>
+                  <input type="text" id="metaSeries" class="hairline-input" placeholder="Series name" data-i18n-placeholder="metadata.seriesPlaceholder" autocomplete="off" />
+                </div>
+              </div>
+              <div class="meta-field meta-field-full">
+                <label class="meta-field-label" for="metaDescription" data-i18n="metadata.description">Description</label>
+                <textarea id="metaDescription" class="hairline-input meta-textarea" rows="2" placeholder="Short book summary…" data-i18n-placeholder="metadata.descriptionPlaceholder"></textarea>
+              </div>
+            </div>
+            <div class="metadata-footer">
+              <div class="metadata-footer-left">
+                <button type="button" class="hairline-btn meta-action-btn" id="metaStripBtn" data-i18n="metadata.stripAll">Strip All</button>
+                <button type="button" class="hairline-btn meta-action-btn" id="metaRegenBtn" data-i18n="metadata.aiRegenerate">AI Regenerate</button>
+              </div>
+              <button type="button" class="btn-primary meta-apply-btn" id="metaApplyBtn" data-i18n="metadata.applySave">Apply / Save</button>
             </div>
           </div>
 
@@ -456,7 +546,7 @@
         <div class="updates-row" id="updatesRow">
           <div class="updates-meta">
             <span class="updates-label" data-i18n="updates.title">Updates</span>
-            <span class="model-tag" id="updateVersionBadge">v1.1.1</span>
+            <span class="model-tag" id="updateVersionBadge">v1.2.0</span>
             <span class="updates-status-text" id="updateStatusText"></span>
           </div>
           <button type="button" class="hairline-btn" id="checkUpdatesBtn" data-i18n="updates.checkBtn">Check for Updates</button>
@@ -495,15 +585,21 @@
       </div>
 
       <div class="guide-footer">
-        <div class="guide-dots" id="guideDots" role="tablist" aria-label="Guide steps">
-          <button type="button" class="guide-dot is-active" data-guide-step="0" aria-label="Step 1"></button>
-          <button type="button" class="guide-dot" data-guide-step="1" aria-label="Step 2"></button>
-          <button type="button" class="guide-dot" data-guide-step="2" aria-label="Step 3"></button>
-        </div>
-        <div class="guide-actions">
-          <button type="button" class="ghost-btn" id="guideSkipBtn" data-i18n="guide.skip">Skip</button>
-          <button type="button" class="hairline-btn" id="guideBackBtn" data-i18n="guide.back">Back</button>
-          <button type="button" class="btn-primary guide-next-btn" id="guideNextBtn" data-i18n="guide.next">Next</button>
+        <label class="guide-dont-show" for="guideDontShowCheckbox">
+          <input type="checkbox" id="guideDontShowCheckbox" class="guide-checkbox" checked />
+          <span data-i18n="guide.dontShowAgain">Don't show this again</span>
+        </label>
+        <div class="guide-footer-row">
+          <div class="guide-dots" id="guideDots" role="tablist" aria-label="Guide steps">
+            <button type="button" class="guide-dot is-active" data-guide-step="0" aria-label="Step 1"></button>
+            <button type="button" class="guide-dot" data-guide-step="1" aria-label="Step 2"></button>
+            <button type="button" class="guide-dot" data-guide-step="2" aria-label="Step 3"></button>
+          </div>
+          <div class="guide-actions">
+            <button type="button" class="ghost-btn" id="guideSkipBtn" data-i18n="guide.skip">Skip</button>
+            <button type="button" class="hairline-btn" id="guideBackBtn" data-i18n="guide.back">Back</button>
+            <button type="button" class="btn-primary guide-next-btn" id="guideNextBtn" data-i18n="guide.next">Next</button>
+          </div>
         </div>
       </div>
     </div>

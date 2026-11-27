@@ -177,6 +177,27 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **Update Manifest:** `dist/latest.json`
   - **Google Drive Sync:** Copied byte-for-byte (`532,170,511` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 11. TextuAI v1.2.0 Release (`feat/v1.2.0` → `main`, tag `v1.2.0`) — Publisher-Grade Albanian OCR & Amazon KDP EPUB3
+
+- **Key Editorial & KDP Upgrades:**
+  1. **Albanian Diacritic Normalizer, Deduplicator & Punctuation Cleanup (`backend/cleaner/albanian.py`):** Auto-detects Albanian text, normalizes OCR-confused `è/é/ê/ẽ/ē/ė/ę` → `ë` (uppercase → `Ë`) while protecting IPA brackets (`/.../`, `[...]`) and 49 foreign loanwords (`café`, `résumé`, `cliché`, `naïve`, `attaché`, etc.), deduplicates consecutive identical/near-identical OCR lines & wrapped sentences, and fixes stray OCR spacing (`( i cili` → `(i cili`, `« fjala` → `«fjala`, `fjalë ,` → `fjalë,`).
+  2. **Universal Right/Left-Margin Unicode De-Hyphenation (`backend/cleaner/spatial.py`):** Matches all Unicode dash/hyphen variants (`-`, `‐`, `‑`, `‒`, `–`, `—`, `−`, `\u00ad`, `¬`) across right-margin splits (`Lin–\ndjes` → `Lindjes`, `at–\nherë` → `atëherë`, `Herakli–\ntit` → `Heraklitit`), left-margin splits (`ban\n-orë` → `banorë`), and OCR doubled-consonant splits (`ban–\nnorë` → `banorë`), while preserving dialogue (`— Mirëdita`), numeric ranges (`1990–1999`), and legitimate compounds.
+  3. **Amazon KDP Bi-Directional Pop-Up Footnotes (`backend/cleaner/footnotes.py`, `backend/ir.py`, `backend/formats/export.py`):** Extracts `¹)`, `²)`, `1)`, `[1]`, `¹`, `1.`, and `*` footnotes before paragraph stitching and emits chapter-scoped KDP anchors (`<sup><a id="ref-cX-nY" href="#fn-cX-nY" epub:type="noteref" role="doc-noteref">Y</a></sup>` ↔ `<aside id="fn-cX-nY" epub:type="footnote" role="doc-footnote">` + `<a href="#ref-cX-nY" class="fn-back">↩</a>`) with zero broken links.
+  4. **KDP Reflowable CSS & Editorial Structure:** Zero forced `font-size`, `line-height`, `font-family`, or `color` on `body`, zero horizontal body margins, `1.25em` body paragraph indent with `0` on `p.first` / post-heading paragraphs, `break-after: avoid` on headings, automatic `KREU I` / `KAPITULLI 1` / `PJESA E PARË` heading promotion, and 3-level clickable `nav.xhtml` + `toc.ncx`.
+  5. **Book Metadata Editor (`Strip All` / `AI Regenerate` / `Apply / Save`), Page Range Trimmer, Optional `OCR Proofread` & Built-in `Kindle-Ready ✓` Validator (`backend/formats/epub_validator.py`, `backend/metadata/rename.py`, `backend/api/main.py`):** Collapsible studio drawer with Dublin Core / EPUB3 fields (`Title`, `Author`, `Author Sort / file-as`, `Language`, `Publisher`, `Year`, `Series`, `Description`), pre-OCR PDF page range selection (`5–312`), opt-in constrained OCR proofreader (`diatektikë` → `dialektikë`, `afëherë` → `atëherë`, `realifet` → `realitet`), and 7-point automated EPUB3 validator badge (`Kindle-Ready ✓`).
+  6. **Non-Intrusive `?` Quick Guide (`backend/prefs.py`):** Persists `quick_guide_dismissed` in both `localStorage` and `~/Library/Application Support/TextuAI/prefs.json` so `"Don't show this again"` survives rebuilds/updates while `?` remains permanently accessible.
+- **Automated & Live `WKWebView` Verification:**
+  - Full `pytest` suite: **68 passed, 0 failed** (`9.27 s`), including `tests/test_v120_editorial.py` (5 comprehensive editorial, KDP EPUB3, validator, Page Range, Metadata API, and `prefs.json` tests).
+  - Live `/Applications/TextuAI.app` (`v1.2.0`) + `WKWebView` QA: verified `/api/health` (`version: "1.2.0"`, `mlx_available: true`, `vision_available: true`), zero Terminal window, `prefs.json` persistence, `Kindle-Ready ✓` / `Gati për Kindle ✓` badge, collapsible Metadata drawer, Page Range input, Dark EN + Light SQ, and **0 console errors**.
+- **Final `v1.2.0` Artifacts & Google Drive Sync:**
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`498 MB`, `521,920,832` bytes, Volume `TextuAI 1.2.0`, mount-verified)
+  - **DMG SHA-256:** `49e0d75a97387ba9c1a418a00ffd5f03c26b85638d55f3e469252fd670bda23d`
+  - **Update Manifest:** `dist/latest.json`
+  - **Google Drive Sync:** Copied byte-for-byte (`521,920,832` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 

@@ -128,7 +128,7 @@ html, body {
   transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 
-button, input {
+button, input, select, textarea {
   font-family: inherit;
   color: inherit;
 }
@@ -2080,13 +2080,42 @@ html[data-theme="light"] .icon-moon { display: none; }
 }
 
 .guide-footer {
-  padding: 14px 20px;
+  padding: 12px 20px 14px;
   border-top: 1px solid var(--border-hairline);
   background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-footer-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.guide-dont-show {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+
+.guide-dont-show:hover {
+  color: var(--text-primary);
+}
+
+.guide-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .guide-dots {
@@ -2346,5 +2375,191 @@ h1, h2, h3, .dropzone-title, .preview-title, .modal-title, .guide-step-title {
 
   .live-progress-filename {
     max-width: 120px;
+  }
+}
+
+/* ==========================================================================
+   v1.2.0 Studio Extensions — Page Range, Sub-Stacks, Metadata Drawer, Kindle Badge
+   ========================================================================== */
+
+.sub-control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Compact PDF Page Range Trimmer */
+.page-range-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-canvas);
+}
+
+.page-range-label {
+  font-size: 11px;
+  font-weight: 550;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.page-range-input {
+  width: 132px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--bg-surface);
+  text-align: right;
+}
+
+.page-range-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* Active Hairline Button State (e.g. Metadata Drawer Open) */
+.hairline-btn.is-active {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* Built-in Kindle-Ready Validator Badge */
+.kindle-badge {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  cursor: default;
+  white-space: nowrap;
+}
+
+.kindle-badge.is-valid {
+  border-color: rgba(16, 185, 129, 0.32);
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.kindle-badge.is-warn {
+  border-color: rgba(245, 158, 11, 0.38);
+  background-color: rgba(245, 158, 11, 0.12);
+  color: #F59E0B;
+}
+
+/* Collapsible Book Metadata Drawer */
+.metadata-drawer {
+  flex-shrink: 0;
+  padding: 12px 18px 13px;
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: fadeIn var(--duration) var(--ease);
+}
+
+.metadata-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.meta-field-pair {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.meta-field-full {
+  grid-column: 1 / -1;
+}
+
+.meta-field-label {
+  font-size: 10.5px;
+  font-weight: 550;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.metadata-drawer .hairline-input {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.meta-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 11px, calc(100% - 8px) 11px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+.metadata-drawer .meta-textarea {
+  height: auto;
+  min-height: 46px;
+  padding: 6px 9px;
+  line-height: 1.45;
+  resize: vertical;
+  max-height: 96px;
+}
+
+.metadata-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.metadata-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meta-action-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.meta-apply-btn {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+@media (max-width: 960px) {
+  .metadata-drawer {
+    padding: 10px 12px 11px;
+  }
+
+  .metadata-grid {
+    grid-template-columns: 1fr;
   }
 }

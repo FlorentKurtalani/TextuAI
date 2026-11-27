@@ -1,9 +1,12 @@
-"""FastAPI application for TextuAI v1.1.0 — 100% local Apple Silicon studio server."""
+"""FastAPI application for TextuAI v1.2.0 — 100% local Apple Silicon studio server."""
 
 from __future__ import annotations
 
+import dataclasses
 import gc
+import inspect
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -17,7 +20,7 @@ import anyio
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from backend.api.jobs import JobRecord, allocate_output_path, job_store, progress_store
 from backend.cleaner import clean_document
@@ -28,19 +31,37 @@ from backend.formats import (
     export_document,
     ingest_file,
 )
-from backend.ir import ConversionCancelled, normalize_text
+from backend.ir import ConversionCancelled, DocumentIR, normalize_text
 from backend.metadata import (
     extract_author_title,
+    extract_full_book_metadata,
+    format_author_sort,
     format_smart_filename,
     generate_cover_thumbnail_data_url,
     generate_minimal_cover,
+    strip_book_metadata,
 )
 from backend.ocr import is_vision_available, make_ocr_callback, model_manager
+from backend.prefs import load_prefs, update_prefs
 from backend.updater import check_for_updates, download_and_install_update
 
-APP_VERSION = "1.1.1"
+logger = logging.getLogger(__name__)
+
+APP_VERSION = "1.2.0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
+
+_EDITABLE_METADATA_FIELDS: tuple[str, ...] = (
+    "title",
+    "subtitle",
+    "author",
+    "author_sort",
+    "language",
+    "publisher",
+    "year",
+    "series",
+    "description",
+)
 
 MIME_TYPES: dict[str, str] = {
     "txt": "text/plain; charset=utf-8",
@@ -82,6 +103,122 @@ class UpdateInstallRequest(BaseModel):
     relaunch: bool = True
 
 
+class PrefsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    quick_guide_dismissed: bool | None = None
+
+
+class MetadataApplyRequest(BaseModel):
+    job_id: str
+    action: str = "apply"
+    metadata: dict[str, Any] | None = None
+    regenerate_cover: bool = True
+
+
+def _call_ingest_file(
+    path: Path,
+    *,
+    ocr_callback: Any = None,
+    ocr_enabled: bool = True,
+    progress_callback: Any = None,
+    cancel_event: Any = None,
+    max_pages: int | None = None,
+    page_range: str = "",
+) -> DocumentIR:
+    """Invoke `ingest_file` passing optional v1.2.0 keyword args only if supported."""
+    params = inspect.signature(ingest_file).parameters
+    kwargs: dict[str, Any] = {
+        "ocr_callback": ocr_callback,
+        "ocr_enabled": ocr_enabled,
+        "progress_callback": progress_callback,
+        "cancel_event": cancel_event,
+        "max_pages": max_pages,
+    }
+    cleaned_range = normalize_text(page_range or "").strip()
+    if "page_range" in params and cleaned_range:
+        kwargs["page_range"] = cleaned_range
+    return ingest_file(path, **kwargs)
+
+
+def _call_clean_document(
+    ir: DocumentIR,
+    *,
+    enable_polish: bool = False,
+    albanian_fix: bool = True,
+    ocr_proofread: bool = False,
+) -> DocumentIR:
+    """Invoke `clean_document` passing optional v1.2.0 keyword args only if supported."""
+    params = inspect.signature(clean_document).parameters
+    kwargs: dict[str, Any] = {"enable_polish": enable_polish}
+    if "albanian_fix" in params:
+        kwargs["albanian_fix"] = albanian_fix
+    elif "albanian_diacritic_fix" in params:
+        kwargs["albanian_diacritic_fix"] = albanian_fix
+    if "ocr_proofread" in params:
+        kwargs["ocr_proofread"] = ocr_proofread
+    return clean_document(ir, **kwargs)
+
+
+def _validate_epub_if_available(out_path: Path) -> dict[str, Any] | None:
+    """Run EPUB3 structural validation if `backend.formats.epub_validator` is available."""
+    try:
+        from backend.formats.epub_validator import validate_epub
+    except ImportError:
+        return None
+    try:
+        result = validate_epub(out_path)
+        if isinstance(result, dict):
+            return result
+        if hasattr(result, "to_dict") and callable(result.to_dict):
+            return result.to_dict()
+        if dataclasses.is_dataclass(result):
+            return dataclasses.asdict(result)
+        return {"valid": bool(result)}
+    except Exception as exc:
+        logger.warning("EPUB validation failed for %s: %s", out_path, exc)
+        return {"valid": False, "errors": [str(exc)], "warnings": []}
+
+
+def _parse_metadata_override(raw_json: str) -> dict[str, Any]:
+    if not raw_json or not raw_json.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _apply_full_metadata_to_ir(
+    ir: DocumentIR,
+    full_meta: dict[str, str],
+    *,
+    overwrite_core: bool = False,
+) -> None:
+    """Populate `ir.metadata` cleanly from `extract_full_book_metadata` output."""
+    if full_meta.get("title") and (overwrite_core or not ir.metadata.title):
+        ir.metadata.title = normalize_text(full_meta["title"])
+    if full_meta.get("author") and (overwrite_core or not ir.metadata.author):
+        ir.metadata.author = normalize_text(full_meta["author"])
+    if full_meta.get("subtitle") and (overwrite_core or not ir.metadata.subtitle):
+        ir.metadata.subtitle = normalize_text(full_meta["subtitle"])
+    if full_meta.get("publisher") and (overwrite_core or not ir.metadata.publisher):
+        ir.metadata.publisher = normalize_text(full_meta["publisher"])
+    if full_meta.get("year") and (overwrite_core or not ir.metadata.year):
+        ir.metadata.year = normalize_text(full_meta["year"])
+    if full_meta.get("series") and (overwrite_core or not ir.metadata.series):
+        ir.metadata.series = normalize_text(full_meta["series"])
+    if full_meta.get("description") and (overwrite_core or not ir.metadata.description):
+        ir.metadata.description = normalize_text(full_meta["description"])
+    if full_meta.get("language") and (overwrite_core or not ir.metadata.language):
+        ir.metadata.language = normalize_text(full_meta["language"])
+
+    if full_meta.get("author_sort") and (overwrite_core or not ir.metadata.author_sort):
+        ir.metadata.author_sort = normalize_text(full_meta["author_sort"])
+    elif ir.metadata.author and not ir.metadata.author_sort:
+        ir.metadata.author_sort = format_author_sort(ir.metadata.author)
+
+
 def _run_conversion_sync(
     file_bytes: bytes,
     original_filename: str,
@@ -99,6 +236,10 @@ def _run_conversion_sync(
     book_index: int = 1,
     total_books: int = 1,
     max_pages: int = 0,
+    albanian_diacritic_fix: bool = True,
+    ocr_proofread: bool = False,
+    page_range: str = "",
+    metadata_override_json: str = "",
 ) -> JobRecord:
     t0 = time.perf_counter()
     fmt = output_format.lower().strip().lstrip(".")
@@ -157,13 +298,14 @@ def _run_conversion_sync(
                 fallback_pages=len(fallback_counter),
             )
 
-        ir = ingest_file(
+        ir = _call_ingest_file(
             tmp_in,
             ocr_callback=ocr_callback,
             ocr_enabled=ocr_enabled,
             progress_callback=_on_page_progress,
             cancel_event=cancel_event,
             max_pages=max_pages if max_pages > 0 else None,
+            page_range=page_range,
         )
         if cancel_event.is_set():
             raise ConversionCancelled("Conversion cancelled by user.")
@@ -186,33 +328,75 @@ def _run_conversion_sync(
         )
 
         if clean_book_text:
-            ir = clean_document(ir, enable_polish=mlx_polish)
+            ir = _call_clean_document(
+                ir,
+                enable_polish=mlx_polish,
+                albanian_fix=albanian_diacritic_fix,
+                ocr_proofread=ocr_proofread,
+            )
 
         ir.refresh_language()
 
-        # Smart Author & Title detection (deterministic first, optional MLX fallback when renaming)
+        # Full Dublin Core / EPUB3 Metadata extraction (deterministic first, optional MLX fallback)
         rmode = (rename_mode or "off").strip().lower()
         use_mlx_rename = rmode in ("kindle", "custom") and ocr_mode.lower() == "mlx"
-        detected_author, detected_title = extract_author_title(
+        full_meta = extract_full_book_metadata(
             ir,
             source_filename=original_filename,
             use_mlx_fallback=use_mlx_rename,
         )
-        if detected_title and (not ir.metadata.title or rmode in ("kindle", "custom")):
-            ir.metadata.title = detected_title
-        if detected_author and (not ir.metadata.author or rmode in ("kindle", "custom")):
-            ir.metadata.author = detected_author
-        if not ir.metadata.title:
+        detected_author = full_meta.get("author", "")
+        detected_title = full_meta.get("title", "")
+
+        _apply_full_metadata_to_ir(
+            ir,
+            full_meta,
+            overwrite_core=(rmode in ("kindle", "custom")),
+        )
+
+        # Optional user metadata overrides / strip_all applied BEFORE filename, cover & export
+        override = _parse_metadata_override(metadata_override_json)
+        stripped_all = bool(override.get("strip_all"))
+        if stripped_all:
+            strip_book_metadata(ir)
+            detected_author = ""
+            detected_title = ""
+        elif override:
+            old_author = ir.metadata.author
+            for key in _EDITABLE_METADATA_FIELDS:
+                if key in override and override[key] is not None:
+                    setattr(ir.metadata, key, normalize_text(str(override[key])).strip())
+            if "author" in override and override["author"] is not None:
+                detected_author = ir.metadata.author
+                explicit_sort = (
+                    normalize_text(str(override["author_sort"])).strip()
+                    if override.get("author_sort") is not None
+                    else ""
+                )
+                if ir.metadata.author and (
+                    not ir.metadata.author_sort or (ir.metadata.author != old_author and not explicit_sort)
+                ):
+                    ir.metadata.author_sort = format_author_sort(ir.metadata.author)
+                elif not ir.metadata.author and not explicit_sort:
+                    ir.metadata.author_sort = ""
+            if "title" in override and override["title"] is not None:
+                detected_title = ir.metadata.title
+
+        if not stripped_all and not ir.metadata.title:
             ir.metadata.title = Path(original_filename).stem
+        if not stripped_all and ir.metadata.author and not ir.metadata.author_sort:
+            ir.metadata.author_sort = format_author_sort(ir.metadata.author)
 
         # Resolve target output filename (inline override > smart rename > source stem)
+        effective_author = ir.metadata.author or detected_author
+        effective_title = ir.metadata.title or detected_title
         cleaned_inline = normalize_text(custom_filename).strip()
         if cleaned_inline:
             target_stem = Path(cleaned_inline).stem if cleaned_inline.lower().endswith(f".{fmt}") else cleaned_inline
         elif rmode in ("kindle", "custom"):
             target_stem = format_smart_filename(
-                detected_author,
-                detected_title,
+                effective_author if not stripped_all else "",
+                effective_title if not stripped_all else "",
                 mode=rmode,
                 template=rename_template or "{Author} - {Title}",
                 fallback_stem=Path(original_filename).stem,
@@ -223,6 +407,7 @@ def _run_conversion_sync(
         # Minimalist Swiss/Braun Auto-Cover generation for EPUB / PDF
         cover_preview_url: str | None = None
         cover_mode = (auto_cover or "off").strip().lower()
+        normalized_cover_theme = "light" if (cover_theme or "dark").strip().lower() == "light" else "dark"
         should_generate_cover = fmt in ("epub", "pdf") and (
             cover_mode == "always"
             or (cover_mode == "missing" and not ir.has_existing_cover)
@@ -230,8 +415,8 @@ def _run_conversion_sync(
         if should_generate_cover:
             cover_bytes = generate_minimal_cover(
                 title=ir.metadata.title or target_stem,
-                author=ir.metadata.author or detected_author,
-                theme="light" if (cover_theme or "dark").strip().lower() == "light" else "dark",
+                author=ir.metadata.author,
+                theme=normalized_cover_theme,
                 output_format="png",
             )
             ir.cover_bytes = cover_bytes
@@ -259,6 +444,10 @@ def _run_conversion_sync(
         out_path = allocate_output_path(f"{target_stem}.{fmt}", fmt)
         export_document(ir, fmt, out_path, preserve_structure=preserve_structure)
 
+        epub_validation: dict[str, Any] | None = None
+        if fmt == "epub":
+            epub_validation = _validate_epub_if_available(out_path)
+
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         record = JobRecord(
             job_id=uuid.uuid4().hex[:12],
@@ -275,6 +464,13 @@ def _run_conversion_sync(
             detected_title=detected_title,
             smart_filename=out_path.name,
             cover_preview_data_url=cover_preview_url,
+            epub_validation=epub_validation,
+            ir=ir,
+            preserve_structure=preserve_structure,
+            rename_mode=rmode,
+            rename_template=rename_template or "{Author} - {Title}",
+            auto_cover=cover_mode,
+            cover_theme=normalized_cover_theme,
         )
         progress_store.finish(active_run_id, status="done")
         return job_store.add(record)
@@ -418,6 +614,203 @@ async def cancel_conversion(run_id: str) -> dict[str, Any]:
     return {"ok": True, "run_id": run_id, "status": "cancelling"}
 
 
+@app.get("/api/prefs")
+async def api_get_prefs() -> dict[str, Any]:
+    return await anyio.to_thread.run_sync(load_prefs)
+
+
+@app.post("/api/prefs")
+async def api_update_prefs(req: PrefsUpdateRequest) -> dict[str, Any]:
+    patch = req.model_dump(exclude_unset=True)
+    cleaned_patch = {k: v for k, v in patch.items() if v is not None}
+    return await anyio.to_thread.run_sync(update_prefs, cleaned_patch)
+
+
+@app.post("/api/metadata/extract")
+async def api_extract_metadata(
+    job_id: str = Form(""),
+    file: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    clean_job_id = job_id.strip()
+    if clean_job_id:
+        record = job_store.get(clean_job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+
+        def _from_job() -> dict[str, str]:
+            if record.ir is not None:
+                return extract_full_book_metadata(record.ir, source_filename=record.filename)
+            raw_meta = record.metadata or {}
+            author = normalize_text(str(raw_meta.get("author") or "")).strip()
+            author_sort = normalize_text(str(raw_meta.get("author_sort") or "")).strip() or format_author_sort(author)
+            return {
+                "title": normalize_text(str(raw_meta.get("title") or "")).strip(),
+                "subtitle": normalize_text(str(raw_meta.get("subtitle") or "")).strip(),
+                "author": author,
+                "author_sort": author_sort,
+                "language": normalize_text(str(raw_meta.get("language") or "en")).strip() or "en",
+                "publisher": normalize_text(str(raw_meta.get("publisher") or "")).strip(),
+                "year": normalize_text(str(raw_meta.get("year") or "")).strip(),
+                "series": normalize_text(str(raw_meta.get("series") or "")).strip(),
+                "description": normalize_text(str(raw_meta.get("description") or "")).strip(),
+            }
+
+        meta = await anyio.to_thread.run_sync(_from_job)
+        return {"metadata": meta}
+
+    if file is not None:
+        raw = await file.read()
+        filename = normalize_text(file.filename or "document.txt")
+        suffix = Path(filename).suffix.lower()
+        if suffix not in SUPPORTED_INPUT_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported input file type '{suffix or 'unknown'}'.",
+            )
+
+        def _from_upload() -> dict[str, str]:
+            tmp_in: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+                    handle.write(raw)
+                    tmp_in = Path(handle.name)
+                ir = _call_ingest_file(
+                    tmp_in,
+                    ocr_callback=None,
+                    ocr_enabled=False,
+                    max_pages=8,
+                )
+                ir.metadata.source_filename = filename
+                ir.refresh_language()
+                return extract_full_book_metadata(ir, source_filename=filename)
+            finally:
+                if tmp_in is not None:
+                    tmp_in.unlink(missing_ok=True)
+
+        try:
+            meta = await anyio.to_thread.run_sync(_from_upload)
+            return {"metadata": meta}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Metadata extraction failed: {exc}") from exc
+
+    raise HTTPException(status_code=400, detail="Provide either job_id or file.")
+
+
+@app.post("/api/metadata/apply")
+async def api_apply_metadata(req: MetadataApplyRequest) -> dict[str, Any]:
+    record = job_store.get(req.job_id.strip())
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.ir is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Job document is no longer cached in memory; please re-convert the file.",
+        )
+
+    action = (req.action or "apply").strip().lower()
+    if action not in ("apply", "strip", "regenerate"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported metadata action '{req.action}'. Choose from: apply, strip, regenerate.",
+        )
+
+    def _apply_and_reexport() -> dict[str, Any]:
+        ir: DocumentIR = record.ir
+
+        if action == "strip":
+            strip_book_metadata(ir)
+            record.detected_author = ""
+            record.detected_title = ""
+        elif action == "regenerate":
+            fresh = extract_full_book_metadata(ir, source_filename=record.filename)
+            for key in _EDITABLE_METADATA_FIELDS:
+                setattr(ir.metadata, key, normalize_text(fresh.get(key, "")))
+            record.detected_author = ir.metadata.author
+            record.detected_title = ir.metadata.title
+        else:
+            edits = req.metadata or {}
+            old_author = ir.metadata.author
+            for key in _EDITABLE_METADATA_FIELDS:
+                if key in edits and edits[key] is not None:
+                    setattr(ir.metadata, key, normalize_text(str(edits[key])).strip())
+            new_author = ir.metadata.author
+            explicit_sort = (
+                normalize_text(str(edits["author_sort"])).strip()
+                if "author_sort" in edits and edits["author_sort"] is not None
+                else ""
+            )
+            if new_author and (
+                not ir.metadata.author_sort or (new_author != old_author and not explicit_sort)
+            ):
+                ir.metadata.author_sort = format_author_sort(new_author)
+            elif not new_author and "author" in edits and not explicit_sort:
+                ir.metadata.author_sort = ""
+            record.detected_author = ir.metadata.author
+            record.detected_title = ir.metadata.title
+
+        # Update output filename if Smart Rename is active and title/author exist.
+        if record.rename_mode in ("kindle", "custom") and (ir.metadata.title or ir.metadata.author):
+            new_stem = format_smart_filename(
+                ir.metadata.author,
+                ir.metadata.title,
+                mode=record.rename_mode,
+                template=record.rename_template or "{Author} - {Title}",
+                fallback_stem=Path(record.filename).stem,
+            )
+            desired_name = f"{new_stem}.{record.output_format}"
+            if desired_name != record.output_filename:
+                out_dir = record.output_path.parent
+                new_path = allocate_output_path(desired_name, record.output_format, output_dir=out_dir)
+                old_path = record.output_path
+                if old_path.exists() and old_path != new_path:
+                    old_path.unlink(missing_ok=True)
+                record.output_path = new_path
+                record.output_filename = new_path.name
+                record.smart_filename = new_path.name
+                job_store.register_allowed_path(new_path)
+
+        # Refresh minimalist Swiss/Braun Auto-Cover if active or previously generated.
+        should_refresh_cover = (
+            record.output_format in ("epub", "pdf")
+            and req.regenerate_cover
+            and (record.auto_cover != "off" or record.cover_preview_data_url is not None)
+        )
+        if should_refresh_cover:
+            cover_bytes = generate_minimal_cover(
+                title=ir.metadata.title or Path(record.output_filename).stem,
+                author=ir.metadata.author,
+                theme="light" if record.cover_theme == "light" else "dark",
+                output_format="png",
+            )
+            ir.cover_bytes = cover_bytes
+            ir.cover_mime = "image/png"
+            record.cover_preview_data_url = generate_cover_thumbnail_data_url(cover_bytes, width=160)
+
+        # Instant re-export to disk without re-running OCR!
+        export_document(
+            ir,
+            record.output_format,
+            record.output_path,
+            preserve_structure=record.preserve_structure,
+        )
+        job_store.register_allowed_path(record.output_path)
+
+        if record.output_format == "epub":
+            record.epub_validation = _validate_epub_if_available(record.output_path)
+
+        record.metadata = ir.metadata.to_dict()
+        return record.to_response()
+
+    try:
+        return await anyio.to_thread.run_sync(_apply_and_reexport)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Metadata apply failed: {exc}") from exc
+
+
 @app.post("/api/convert")
 async def convert_single(
     file: UploadFile = File(...),
@@ -435,28 +828,37 @@ async def convert_single(
     book_index: int = Form(1),
     total_books: int = Form(1),
     max_pages: int = Form(0),
+    albanian_diacritic_fix: bool = Form(True),
+    ocr_proofread: bool = Form(False),
+    page_range: str = Form(""),
+    metadata_override_json: str = Form(""),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = file.filename or "document.txt"
     try:
         record = await anyio.to_thread.run_sync(
-            _run_conversion_sync,
-            raw,
-            filename,
-            output_format,
-            clean_book_text,
-            ocr_mode,
-            preserve_structure,
-            mlx_polish,
-            rename_mode,
-            rename_template,
-            custom_filename,
-            auto_cover,
-            cover_theme,
-            run_id,
-            book_index,
-            total_books,
-            max_pages,
+            lambda: _run_conversion_sync(
+                raw,
+                filename,
+                output_format,
+                clean_book_text,
+                ocr_mode,
+                preserve_structure,
+                mlx_polish,
+                rename_mode=rename_mode,
+                rename_template=rename_template,
+                custom_filename=custom_filename,
+                auto_cover=auto_cover,
+                cover_theme=cover_theme,
+                run_id=run_id,
+                book_index=book_index,
+                total_books=total_books,
+                max_pages=max_pages,
+                albanian_diacritic_fix=albanian_diacritic_fix,
+                ocr_proofread=ocr_proofread,
+                page_range=page_range,
+                metadata_override_json=metadata_override_json,
+            )
         )
         return record.to_response()
     except ConversionCancelled as exc:
@@ -480,6 +882,9 @@ async def convert_batch(
     custom_filenames_json: str = Form("{}"),
     auto_cover: str = Form("off"),
     cover_theme: str = Form("dark"),
+    albanian_diacritic_fix: bool = Form(True),
+    ocr_proofread: bool = Form(False),
+    page_range: str = Form(""),
 ) -> dict[str, Any]:
     """Memory-safe unlimited streaming batch conversion with adaptive Apple Silicon concurrency."""
     t0 = time.perf_counter()
@@ -506,11 +911,14 @@ async def convert_batch(
                 ocr_mode,
                 preserve_structure,
                 mlx_polish,
-                rename_mode,
-                rename_template,
-                inline_name,
-                auto_cover,
-                cover_theme,
+                rename_mode=rename_mode,
+                rename_template=rename_template,
+                custom_filename=inline_name,
+                auto_cover=auto_cover,
+                cover_theme=cover_theme,
+                albanian_diacritic_fix=albanian_diacritic_fix,
+                ocr_proofread=ocr_proofread,
+                page_range=page_range,
             )
             res = record.to_response()
             res["ok"] = True

@@ -97,6 +97,9 @@ class CleanStats:
     headings_detected: int = 0
     footnotes_isolated: int = 0
     cross_page_joins: int = 0
+    diacritics_fixed: int = 0
+    duplicate_lines_removed: int = 0
+    ocr_proofread_fixes: int = 0
     ocr_pages: int = 0
     ocr_embedded_images: int = 0
     ocr_fallback_pages: int = 0
@@ -108,11 +111,17 @@ class CleanStats:
 
 @dataclass
 class DocumentMetadata:
-    """Document-level metadata preserved across formats."""
+    """Document-level metadata preserved across formats (Dublin Core / EPUB3 compatible)."""
 
     title: str = ""
+    subtitle: str = ""
     author: str = ""
+    author_sort: str = ""
     language: str = "en"
+    publisher: str = ""
+    year: str = ""
+    series: str = ""
+    description: str = ""
     source_format: str = ""
     source_filename: str = ""
     page_count: int = 0
@@ -121,7 +130,13 @@ class DocumentMetadata:
 
     def __post_init__(self) -> None:
         self.title = normalize_text(self.title)
+        self.subtitle = normalize_text(self.subtitle)
         self.author = normalize_text(self.author)
+        self.author_sort = normalize_text(self.author_sort)
+        self.publisher = normalize_text(self.publisher)
+        self.year = normalize_text(self.year)
+        self.series = normalize_text(self.series)
+        self.description = normalize_text(self.description)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -135,8 +150,16 @@ def _notes_heading_label(language: str) -> str:
     return "Notes"
 
 
-def _render_inline_html(text: str, *, epub_mode: bool, known_fn_ids: set[str]) -> str:
-    """Escape HTML and convert canonical `[^id]` footnote markers into clickable links."""
+def _render_inline_html(
+    text: str,
+    *,
+    epub_mode: bool,
+    known_fn_ids: set[str],
+    chapter_index: int = 1,
+    fn_slug_map: dict[str, str] | None = None,
+    fn_label_map: dict[str, str] | None = None,
+) -> str:
+    """Escape HTML and convert canonical `[^id]` footnote markers into clickable KDP links."""
     escaped = html.escape(text).replace("\n", "<br />")
     if not known_fn_ids or "[^" not in escaped:
         return escaped
@@ -147,10 +170,11 @@ def _render_inline_html(text: str, *, epub_mode: bool, known_fn_ids: set[str]) -
             return match.group(0)
         safe_id = html.escape(fid)
         if epub_mode:
+            slug = (fn_slug_map or {}).get(fid, f"c{chapter_index}-n{safe_id}")
+            label = html.escape((fn_label_map or {}).get(fid, fid))
             return (
-                f'<a epub:type="noteref" role="doc-noteref" '
-                f'id="fnref-{safe_id}" href="#fn-{safe_id}" class="noteref">'
-                f"<sup>{safe_id}</sup></a>"
+                f'<sup><a id="ref-{slug}" href="#fn-{slug}" '
+                f'epub:type="noteref" role="doc-noteref" class="noteref">{label}</a></sup>'
             )
         return f'<sup class="fn-ref">[{safe_id}]</sup>'
 
@@ -302,14 +326,30 @@ class DocumentIR:
         epub_mode: bool = False,
         footnotes: list[Footnote] | None = None,
         heading_anchors: dict[int, str] | None = None,
+        chapter_index: int = 1,
     ) -> str:
         """Render clean semantic HTML5/XHTML body fragment for PDF, EPUB3, and RTF exporters."""
-        active_footnotes = self.footnotes if footnotes is None else footnotes
-        known_fn_ids = {fn.id for fn in active_footnotes} | {fn.id for fn in self.footnotes}
+        raw_footnotes = self.footnotes if footnotes is None else footnotes
+        active_footnotes = [fn for fn in raw_footnotes if fn.text.strip()]
+        # In EPUB mode only link footnotes that actually exist in this chapter's notes section
+        # so zero broken noteref anchors can ever occur.
+        if epub_mode:
+            known_fn_ids = {fn.id for fn in active_footnotes}
+        else:
+            known_fn_ids = {fn.id for fn in active_footnotes} | {fn.id for fn in self.footnotes if fn.text.strip()}
         anchors = heading_anchors or {}
+
+        # Build chapter-scoped KDP-compliant anchor slugs (`cX-nY`) and display labels.
+        fn_slug_map: dict[str, str] = {}
+        fn_label_map: dict[str, str] = {}
+        for seq, fn in enumerate(active_footnotes, start=1):
+            safe_num = re.sub(r"[^A-Za-z0-9_-]+", "", fn.id) or str(seq)
+            fn_slug_map[fn.id] = f"c{chapter_index}-n{safe_num}"
+            fn_label_map[fn.id] = fn.id or str(seq)
 
         parts: list[str] = []
         in_list = False
+        after_break_or_heading = True  # First paragraph after chapter start/heading/hr has text-indent: 0
 
         def close_list() -> None:
             nonlocal in_list
@@ -323,15 +363,25 @@ class DocumentIR:
                 close_list()
                 if preserve_structure:
                     parts.append("<hr />")
+                    after_break_or_heading = True
                 continue
             if not txt:
                 continue
 
-            rendered = _render_inline_html(txt, epub_mode=epub_mode, known_fn_ids=known_fn_ids)
+            rendered = _render_inline_html(
+                txt,
+                epub_mode=epub_mode,
+                known_fn_ids=known_fn_ids,
+                chapter_index=chapter_index,
+                fn_slug_map=fn_slug_map,
+                fn_label_map=fn_label_map,
+            )
 
             if not preserve_structure:
                 close_list()
-                parts.append(f"<p>{rendered}</p>")
+                p_cls = ' class="first"' if (epub_mode and after_break_or_heading) else ""
+                parts.append(f"<p{p_cls}>{rendered}</p>")
+                after_break_or_heading = False
                 continue
 
             kind = blk.kind
@@ -341,9 +391,15 @@ class DocumentIR:
                     in_list = True
                 clean_item = txt[2:].strip() if txt.startswith(("- ", "* ", "• ")) else txt
                 item_html = _render_inline_html(
-                    clean_item, epub_mode=epub_mode, known_fn_ids=known_fn_ids
+                    clean_item,
+                    epub_mode=epub_mode,
+                    known_fn_ids=known_fn_ids,
+                    chapter_index=chapter_index,
+                    fn_slug_map=fn_slug_map,
+                    fn_label_map=fn_label_map,
                 )
                 parts.append(f"<li>{item_html}</li>")
+                after_break_or_heading = False
                 continue
 
             close_list()
@@ -351,41 +407,63 @@ class DocumentIR:
                 lvl = max(1, min(6, blk.level or 1))
                 anchor_attr = f' id="{html.escape(anchors[idx])}"' if idx in anchors else ""
                 parts.append(f"<h{lvl}{anchor_attr}>{rendered}</h{lvl}>")
+                after_break_or_heading = True
             elif kind == "blockquote":
                 parts.append(f"<blockquote><p>{rendered}</p></blockquote>")
+                after_break_or_heading = True
             elif kind == "code":
                 parts.append(f"<pre><code>{html.escape(txt)}</code></pre>")
+                after_break_or_heading = True
             elif kind == "scene_heading":
                 parts.append(f'<h3 class="scene-heading">{html.escape(txt.upper())}</h3>')
+                after_break_or_heading = True
             elif kind == "action":
                 parts.append(f'<p class="action">{rendered}</p>')
+                after_break_or_heading = False
             elif kind == "character":
                 parts.append(f'<p class="character">{html.escape(txt.upper())}</p>')
+                after_break_or_heading = False
             elif kind == "parenthetical":
                 parts.append(f'<p class="parenthetical">{rendered}</p>')
+                after_break_or_heading = False
             elif kind == "dialogue":
                 parts.append(f'<p class="dialogue">{rendered}</p>')
+                after_break_or_heading = False
             elif kind == "transition":
                 parts.append(f'<p class="transition">{html.escape(txt.upper())}</p>')
+                after_break_or_heading = True
             else:
-                parts.append(f"<p>{rendered}</p>")
+                p_cls = ' class="first"' if (epub_mode and after_break_or_heading) else ""
+                parts.append(f"<p{p_cls}>{rendered}</p>")
+                after_break_or_heading = False
 
         close_list()
 
         if active_footnotes:
             label = _notes_heading_label(self.metadata.language)
             if epub_mode:
+                # Track which footnote ids were actually referenced inline in this chapter
+                # so every back-link resolves to an existing ref-cX-nY anchor.
+                referenced_ids: set[str] = set()
+                for blk in self.blocks:
+                    for fid in _FN_REF_RE.findall(blk.text):
+                        if fid in known_fn_ids:
+                            referenced_ids.add(fid)
+
                 parts.append('<section epub:type="footnotes" role="doc-endnotes" class="footnotes">')
                 parts.append(f'<h2 class="footnotes-title">{html.escape(label)}</h2>')
                 for fn in active_footnotes:
-                    if not fn.text:
-                        continue
-                    safe_id = html.escape(fn.id)
+                    slug = fn_slug_map[fn.id]
+                    safe_label = html.escape(fn_label_map[fn.id])
                     body_escaped = html.escape(fn.text).replace("\n", "<br />")
+                    back_link = (
+                        f' <a href="#ref-{slug}" class="fn-back" aria-label="Back to text">&#8617;</a>'
+                        if fn.id in referenced_ids
+                        else ""
+                    )
                     parts.append(
-                        f'<aside epub:type="footnote" role="doc-footnote" id="fn-{safe_id}" class="footnote">'
-                        f'<p><span class="fn-num">{safe_id}.</span> {body_escaped} '
-                        f'<a href="#fnref-{safe_id}" class="footnote-backref" aria-label="Back to text">&#8617;</a></p>'
+                        f'<aside id="fn-{slug}" epub:type="footnote" role="doc-footnote" class="footnote">'
+                        f'<p class="first"><span class="fn-num">{safe_label}.</span> {body_escaped}{back_link}</p>'
                         f"</aside>"
                     )
                 parts.append("</section>")
@@ -394,8 +472,6 @@ class DocumentIR:
                 parts.append("<hr />")
                 parts.append(f'<h3 class="notes-title">{html.escape(label)}</h3>')
                 for fn in active_footnotes:
-                    if not fn.text:
-                        continue
                     safe_id = html.escape(fn.id)
                     body_escaped = html.escape(fn.text).replace("\n", "<br />")
                     parts.append(

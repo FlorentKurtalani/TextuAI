@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-1.1.1}"
+VERSION="${1:-1.2.0}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="Hotfix v1.1.1: Live page-by-page progress bar & ETA, instant Stop/Cancel, per-book incremental save & preview, Preview Pages 1–3, bounded 165 DPI/1600px OCR rendering (fixes 245MP archival PDF crash & overheating), 25s MLX per-page timeout + repetition-loop Vision fallback, and periodic Metal cache cleanup."
+RELEASE_NOTES="TextuAI v1.2.0: Publisher-grade Albanian diacritic & OCR cleanup, universal Unicode de-hyphenation, Amazon KDP-compliant bi-directional pop-up footnotes & reflowable CSS, built-in Kindle-Ready EPUB3 validator, Book Metadata Editor (Strip / AI Regenerate / Edit), PDF Page Range trimmer, optional OCR Proofreader, and persistent Quick Guide dismissal."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then

@@ -339,19 +339,52 @@ def _author_file_as(author: str) -> str:
 
 
 def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) -> Path:
-    """Export a Kindle-ready zero-margin reflowable EPUB3 with clickable TOC, cover, and pop-up footnotes."""
+    """Export an Amazon KDP-compliant reflowable EPUB3 with clickable multi-level TOC, cover, and pop-up footnotes."""
     title = _resolve_doc_title(ir)
     lang = "sq" if ir.metadata.language in ("sq", "bilingual") else "en"
 
     book = epub.EpubBook()
     book.set_identifier(f"textuai-{uuid.uuid4().hex[:12]}")
     book.set_title(title)
+    subtitle_clean = normalize_text(ir.metadata.subtitle.strip())
+    if subtitle_clean:
+        book.add_metadata("DC", "title", subtitle_clean, {"id": "subtitle"})
+        book.add_metadata(None, "meta", "subtitle", {"refines": "#subtitle", "property": "title-type"})
+
     book.set_language(lang)
+
     if ir.metadata.author.strip():
         author_clean = normalize_text(ir.metadata.author.strip())
-        file_as = _author_file_as(author_clean)
-        book.add_author(author_clean, file_as=file_as, uid="creator")
+        file_as = normalize_text(ir.metadata.author_sort.strip()) or _author_file_as(author_clean)
+        book.add_author(author_clean, uid="creator")
         book.add_metadata(None, "meta", file_as, {"refines": "#creator", "property": "file-as"})
+
+    publisher_clean = normalize_text(ir.metadata.publisher.strip())
+    if publisher_clean:
+        book.add_metadata("DC", "publisher", publisher_clean)
+
+    year_clean = normalize_text(ir.metadata.year.strip())
+    if year_clean:
+        book.add_metadata("DC", "date", year_clean)
+
+    description_clean = normalize_text(ir.metadata.description.strip())
+    if description_clean:
+        book.add_metadata("DC", "description", description_clean)
+
+    series_clean = normalize_text(ir.metadata.series.strip())
+    if series_clean:
+        book.add_metadata(
+            None,
+            "meta",
+            series_clean,
+            {"property": "belongs-to-collection", "id": "collection-1"},
+        )
+        book.add_metadata(
+            None,
+            "meta",
+            "series",
+            {"refines": "#collection-1", "property": "collection-type"},
+        )
 
     has_cover = False
     if ir.cover_bytes:
@@ -359,76 +392,95 @@ def _export_epub(ir: DocumentIR, output_path: Path, preserve_structure: bool) ->
         book.set_cover(f"images/cover.{ext}", ir.cover_bytes, create_page=True)
         has_cover = True
 
-    # Zero fixed PDF margins, zero fixed widths, reflowable e-reader typography.
+    screenplay_css = _SCREENPLAY_CSS if (ir.metadata.is_screenplay and preserve_structure) else ""
+
+    # Strictly Amazon KDP Reflowable CSS:
+    # - Zero forced font-size, line-height, font-family, or color on body so Kindle reader controls work natively.
+    # - Zero fixed horizontal margins or widths.
     stylesheet_text = f"""html, body {{
     margin: 0;
+    margin-left: 0;
+    margin-right: 0;
     padding: 0;
     width: auto;
     max-width: none;
 }}
 body {{
-    font-family: Georgia, "Bookerly", "Times New Roman", serif;
-    line-height: 1.55;
-    text-align: left;
-    color: inherit;
+    margin-left: 0;
+    margin-right: 0;
 }}
 h1, h2, h3, h4, h5, h6 {{
-    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-    line-height: 1.25;
+    text-align: left;
     page-break-after: avoid;
     break-after: avoid;
 }}
 h1 {{
+    text-align: center;
     page-break-before: always;
     break-before: page;
-    font-size: 1.55em;
-    margin: 1.2em 0 0.6em 0;
+    font-size: 1.5em;
+    margin: 1.4em 0 0.8em 0;
 }}
 h2 {{
     font-size: 1.25em;
-    margin: 1.2em 0 0.45em 0;
+    margin: 1.2em 0 0.5em 0;
 }}
 h3 {{
-    font-size: 1.08em;
-    margin: 1em 0 0.35em 0;
+    font-size: 1.1em;
+    margin: 1em 0 0.4em 0;
 }}
 p {{
-    margin: 0 0 0.75em 0;
+    margin: 0;
+    text-indent: 1.25em;
+}}
+p.first, h1 + p, h2 + p, h3 + p, h4 + p, hr + p, blockquote p, aside.footnote p {{
     text-indent: 0;
 }}
 ul, ol {{
-    margin: 0.4em 0 0.8em 0;
-    padding-left: 1.4em;
+    margin: 0.5em 0 0.8em 0;
+    padding-left: 1.5em;
+}}
+li {{
+    margin: 0.2em 0;
 }}
 blockquote {{
-    margin: 0.8em 0 0.8em 1em;
+    margin: 0.8em 0 0.8em 1.2em;
     padding-left: 0.8em;
-    border-left: 2px solid #999;
+    border-left: 2px solid currentColor;
     font-style: italic;
 }}
 pre, code {{
-    font-family: Menlo, Consolas, monospace;
+    font-family: monospace;
     font-size: 0.9em;
 }}
 pre {{
-    background: #F4F4F6;
-    padding: 0.7em 0.9em;
+    margin: 0.8em 0;
+    padding: 0.6em 0.8em;
+    border: 1px solid currentColor;
     white-space: pre-wrap;
+}}
+hr {{
+    border: none;
+    border-top: 1px solid currentColor;
+    margin: 1.2em 25%;
+}}
+sup {{
+    font-size: 0.75em;
+    line-height: 0;
+    vertical-align: super;
 }}
 a.noteref {{
     text-decoration: none;
-    font-size: 0.75em;
-    vertical-align: super;
-    line-height: 0;
 }}
 section.footnotes {{
     margin-top: 2em;
     padding-top: 0.75em;
-    border-top: 1px solid #999;
+    border-top: 1px solid currentColor;
     font-size: 0.9em;
 }}
 .footnotes-title {{
-    font-size: 1.05em;
+    font-size: 1.1em;
+    text-align: left;
     margin: 0 0 0.6em 0;
 }}
 aside.footnote {{
@@ -438,11 +490,11 @@ aside.footnote {{
     font-weight: bold;
     margin-right: 0.25em;
 }}
-a.footnote-backref {{
+a.fn-back {{
     text-decoration: none;
-    margin-left: 0.3em;
+    margin-left: 0.35em;
 }}
-{_SCREENPLAY_CSS}
+{screenplay_css}
 """
     css_item = epub.EpubItem(
         uid="style_main",
@@ -460,29 +512,49 @@ a.footnote-backref {{
     for idx, (ch_title, ch_ir, ch_fns) in enumerate(chapter_specs, start=1):
         file_name = f"chap_{idx:02d}.xhtml"
 
-        # Assign stable anchors for H2/H3 subheadings to build nested clickable TOC.
+        # Assign stable anchors for H2/H3 subheadings to build nested multi-level clickable TOC (H1 -> H2 -> H3).
         heading_anchors: dict[int, str] = {}
-        sub_links: list[epub.Link] = []
+        toc_children: list[object] = []
+        current_h2: epub.Link | None = None
+        current_h3s: list[epub.Link] = []
         sub_seq = 0
+
+        def _flush_h2() -> None:
+            nonlocal current_h2, current_h3s
+            if current_h2 is not None:
+                if current_h3s:
+                    toc_children.append((current_h2, list(current_h3s)))
+                else:
+                    toc_children.append(current_h2)
+                current_h2 = None
+                current_h3s = []
+
         if preserve_structure:
             for blk_idx, blk in enumerate(ch_ir.blocks):
                 if blk.kind == "heading" and blk.level in (2, 3) and blk.text.strip():
                     sub_seq += 1
                     anchor_id = f"sec-{sub_seq}"
                     heading_anchors[blk_idx] = anchor_id
-                    sub_links.append(
-                        epub.Link(
-                            f"{file_name}#{anchor_id}",
-                            normalize_text(blk.text.strip()),
-                            f"toc-{idx}-{anchor_id}",
-                        )
+                    link = epub.Link(
+                        f"{file_name}#{anchor_id}",
+                        normalize_text(blk.text.strip()),
+                        f"toc-{idx}-{anchor_id}",
                     )
+                    if blk.level == 2:
+                        _flush_h2()
+                        current_h2 = link
+                    elif current_h2 is not None:
+                        current_h3s.append(link)
+                    else:
+                        toc_children.append(link)
+            _flush_h2()
 
         ch_body = ch_ir.to_html_body(
             preserve_structure=preserve_structure,
             epub_mode=True,
             footnotes=ch_fns,
             heading_anchors=heading_anchors,
+            chapter_index=idx,
         ).strip()
         if not ch_body:
             ch_body = "<p>&#160;</p>"
@@ -510,8 +582,8 @@ a.footnote-backref {{
         book.add_item(ch_item)
         epub_chapters.append(ch_item)
 
-        if sub_links:
-            toc_entries.append((ch_item, sub_links))
+        if toc_children:
+            toc_entries.append((ch_item, toc_children))
         else:
             toc_entries.append(ch_item)
 

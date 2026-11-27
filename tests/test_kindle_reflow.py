@@ -120,18 +120,22 @@ def test_kindle_epub3_export_zero_margins_toc_and_popup_footnotes(tmp_path: Path
         assert 'href="chap_01.xhtml#sec-1"' in nav_xml
         assert 'href="chap_02.xhtml#sec-1"' in nav_xml
 
-        # 3. Standards-compliant EPUB3 Kindle pop-up footnotes (noteref -> aside footnote)
+        # 3. Standards-compliant EPUB3 Kindle pop-up footnotes (KDP chapter-scoped noteref <-> aside footnote)
         ch1 = zf.read("EPUB/chap_01.xhtml").decode("utf-8")
         ch2 = zf.read("EPUB/chap_02.xhtml").decode("utf-8")
         assert 'xmlns:epub="http://www.idpf.org/2007/ops"' in ch1
         assert 'xmlns:epub="http://www.idpf.org/2007/ops"' in ch2
 
         for fid in ("1", "2", "3"):
-            assert f'epub:type="noteref"' in ch1
-            assert f'href="#fn-{fid}"' in ch1
-            assert f'<aside epub:type="footnote" role="doc-footnote" id="fn-{fid}"' in ch1
-        assert 'href="#fn-4"' in ch2
-        assert '<aside epub:type="footnote" role="doc-footnote" id="fn-4"' in ch2
+            assert 'epub:type="noteref"' in ch1
+            assert f'id="ref-c1-n{fid}"' in ch1
+            assert f'href="#fn-c1-n{fid}"' in ch1
+            assert f'<aside id="fn-c1-n{fid}" epub:type="footnote" role="doc-footnote"' in ch1
+            assert f'href="#ref-c1-n{fid}" class="fn-back"' in ch1
+        assert 'id="ref-c2-n4"' in ch2
+        assert 'href="#fn-c2-n4"' in ch2
+        assert '<aside id="fn-c2-n4" epub:type="footnote" role="doc-footnote"' in ch2
+        assert 'href="#ref-c2-n4" class="fn-back"' in ch2
 
         # 4. Zero footnote text inside main body paragraphs (outside <section class="footnotes">)
         for ch_html in (ch1, ch2):
