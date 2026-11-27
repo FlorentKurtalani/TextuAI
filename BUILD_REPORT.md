@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-26  
 **Host Hardware:** Apple M6 (arm64), 32 GB Unified Memory, macOS 27.2.1  
-**Workspace:** `/Users/florent/Desktop/TextuAI`  
+**Workspace:** `~/Desktop/TextuAI`  
 **Installed App:** `/Applications/TextuAI.app` (plus 1-click launcher `~/Desktop/TextuAI/TextuAI.app`)
 
 ---
@@ -78,7 +78,7 @@ Tested on a 5-page bilingual Albanian/English book PDF with repeating top title 
 
 ## 6. Kindle-Grade Reflowable Book, Heading/TOC & Footnote Pipeline
 
-Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_book_test.pdf`](file:///Users/florent/Desktop/TextuAI/tests/fixtures/kindle_book_test.pdf) (wide 96pt PDF margins, 2× H1 chapters, 2× H2 subheadings, 1× H3 section, repeating headers/footers, Roman `iv` + Arabic `1–3` page numbers, 3 sentences broken across pages including cross-page hyphenation and proper-noun continuation, and 4 bottom-of-page footnotes under horizontal separator rules with raised superscripts, `[3]`, and `*` markers + Albanian `ë/ç/Ë/Ç`):
+Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_book_test.pdf`](tests/fixtures/kindle_book_test.pdf) (wide 96pt PDF margins, 2× H1 chapters, 2× H2 subheadings, 1× H3 section, repeating headers/footers, Roman `iv` + Arabic `1–3` page numbers, 3 sentences broken across pages including cross-page hyphenation and proper-noun continuation, and 4 bottom-of-page footnotes under horizontal separator rules with raised superscripts, `[3]`, and `*` markers + Albanian `ë/ç/Ë/Ç`):
 
 | Target Format | Status | Verified Capabilities |
 | --- | :---: | --- |
@@ -96,15 +96,15 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
 ## 7. Brand Identity (Braun / Apple 2030), Portable Runtime & Shareable DMG
 
 - **Official Vector Logo Assets (5-Color Open-Book Mark, Zero Top Bar):**
-  - [`frontend/assets/logo-textuai-on-dark.svg`](file:///Users/florent/Desktop/TextuAI/frontend/assets/logo-textuai-on-dark.svg) (`#F5F5F7` squircle, `#0B0B0D` blank left page, 5 curved right-page format lines in `#EA7600`, `#E53935`, `#10B981`, `#3B82F6`, `#8E8E93`)
-  - [`frontend/assets/logo-textuai-on-light.svg`](file:///Users/florent/Desktop/TextuAI/frontend/assets/logo-textuai-on-light.svg) (`#0B0B0D` squircle, `#F5F5F7` blank left page, 5 curved right-page format lines)
+  - [`frontend/assets/logo-textuai-on-dark.svg`](frontend/assets/logo-textuai-on-dark.svg) (`#F5F5F7` squircle, `#0B0B0D` blank left page, 5 curved right-page format lines in `#EA7600`, `#E53935`, `#10B981`, `#3B82F6`, `#8E8E93`)
+  - [`frontend/assets/logo-textuai-on-light.svg`](frontend/assets/logo-textuai-on-light.svg) (`#0B0B0D` squircle, `#F5F5F7` blank left page, 5 curved right-page format lines)
   - Embedded into `/Applications/TextuAI.app/Contents/Resources/AppIcon.icns` (`288 KB`, 16px–1024px via `iconutil`) and auto-swapped in the studio top bar on Dark / Light toggle.
 - **Design System & Author Credit:** Applied `#0B0B0D` / `#141417` / `#F5F5F7` / `#FFFFFF` / `#8E8E93` monochrome hairline system with restrained `#EA7600` (Blender Orange) primary CTA & switch accent, 5 format dots (`TXT`, `MD`, `PDF`, `EPUB`, `RTF`), `-0.02em` heading tracking, tabular numerals, and understated 11px bottom signature + macOS About / `Info.plist` credit (`"Vibe coded by Florent Kurtalani · Built with Antigravity"`).
 - **Portability Audit (Apple Silicon M1–M6):**
   - Bundled standalone relocatable arm64 Python 3.12 (`Contents/Resources/runtime/python`) + sanitized `site-packages` + relative symlinks + portable `Info.plist`.
   - Fixed `rsync` exclude anchoring so `numpy._pytesttester` remains intact and `mlx-vlm` reports `mlx_available: true` in the portable bundle.
-  - Verified via `grep -rnI "/Users/florent"` and symlink audit across `/Applications/TextuAI.app/Contents/Resources/runtime` and `Contents/Info.plist`: **`TEXT_MATCHES=0`**, **`SYMLINK_MATCHES=0`**.
-- **Shareable Disk Image:** Built via [`native/make_dmg.sh`](file:///Users/florent/Desktop/TextuAI/native/make_dmg.sh) → [`dist/TextuAI-AppleSilicon.dmg`](file:///Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg) (`484 MB`), containing `TextuAI.app`, `/Applications` symlink, and bilingual EN/SQ `README_SHARE.txt`.
+  - Verified via `grep -rnI "$HOME"` and symlink audit across `/Applications/TextuAI.app/Contents/Resources/runtime` and `Contents/Info.plist`: **`TEXT_MATCHES=0`**, **`SYMLINK_MATCHES=0`**.
+- **Shareable Disk Image:** Built via [`native/make_dmg.sh`](native/make_dmg.sh) → `dist/TextuAI-AppleSilicon.dmg` (`484 MB`), containing `TextuAI.app`, `/Applications` symlink, and bilingual EN/SQ `README_SHARE.txt`.
 - **Visual & Automated QA:** Live `WKWebView` screenshots verified in Dark (EN) and Light (SQ) with `0` console errors, `MLX Ready` / `MLX Gati` green dot, and **49/49 pytest passing** (`7.53s`).
 
 ---
@@ -114,7 +114,7 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
 - **Release Verdict:** **READY TO SHARE** (`git tag v1.0.0`)
 - **Mach-O & Binary Integrity Audit:**
   - All native binaries (`TextuAI`, `vision_ocr`, `python3.12`) link exclusively against standard macOS system frameworks & `/usr/lib/` (zero Homebrew or `/usr/local` assumptions).
-  - Patched `libpython3.12.dylib` install_name to `@rpath/libpython3.12.dylib` and re-signed; verified **0 hardcoded `/Users/florent` paths** across `Contents/Resources/runtime`, symlinks, Mach-O install names, and `Info.plist`.
+  - Patched `libpython3.12.dylib` install_name to `@rpath/libpython3.12.dylib` and re-signed; verified **0 hardcoded user home paths** across `Contents/Resources/runtime`, symlinks, Mach-O install names, and `Info.plist`.
   - Hardened `backend/ocr/vision_ocr.py` timeout (`30s → 90s`) to guarantee zero cold CoreML ANE cache timeout on brand-new Apple Silicon user accounts, and honored `env["HOME"]` in `native/TextuAIApp.swift`.
 - **Clean-Room "Friend's Mac" Test (from mounted `TextuAI 1.0` DMG, isolated `HOME=/tmp/TextuAI_CleanHome`, empty `HF_HOME`, minimal `PATH=/usr/bin:/bin:/usr/sbin:/sbin`):**
   - Boot & Health: **PASS** — HTTP 200 on `/api/health`, `TERMINAL_OPENED=0`, `mlx_available: true`, `vision_available: true`, `model_downloaded: false`.
@@ -122,8 +122,8 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - Out-of-the-box Conversions: **PASS** — `PDF → EPUB` (`23 ms`, `5 headings`, `4 footnotes isolated`, `3 cross-page joins`), `EPUB → MD` (`4 ms`), `FDX → RTF` (`309 ms`), and `Scanned PDF → TXT` auto-fallback to Apple Vision (`342 ms`, `ocr_pages=1`, `ocr_embedded_images=1`).
   - Teardown: **PASS** — clean shutdown, unmounted DMG, all `/tmp/TextuAI_Clean*` cleaned.
 - **Final Shareable Installer Package (`v1.0.1`):**
-  - **Local Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg`
-  - **Google Drive Sync Path:** `~/Library/CloudStorage/GoogleDrive-florentkurtalani@gmail.com/My Drive/vibe-apps/TextuAI-AppleSilicon.dmg` (exact byte match: `506,849,222` bytes)
+  - **Local Path:** `dist/TextuAI-AppleSilicon.dmg`
+  - **Google Drive Sync:** `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg` (exact byte match: `506,849,222` bytes)
   - **Volume:** `TextuAI 1.0` (`TextuAI.app`, `Applications` symlink, `LEXO_PARA_INSTALIMIT.txt` SQ+EN)
   - **Size:** `483 MB`
   - **SHA-256:** `d015bb70508b1b056e4f4cf9b9df4de5bcfea03a9e00de59dd622a9d22a7b619`
@@ -143,10 +143,10 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - Full `pytest` suite: **58 passed, 0 failed** (`8.95s`) including `tests/test_v110.py` (9 tests covering Smart Rename, 1600×2560 covers, 16-file streaming batch + estimator, and local mock HTTP update server + SHA-256 tamper rejection).
   - Live `WKWebView` visual QA (EN Dark + SQ Light): verified Quick Guide + Skip persistence, Live Estimator strip, Kindle rename from `scan_042.pdf`, cover thumbnail preview, crisp updated copy, `0` console errors, zero footer credit, and updated `Credits.rtf`.
 - **Final `v1.1.0` Artifacts & Google Drive Sync:**
-  - **DMG Path:** `/Users/florent/Desktop/TextuAI/dist/TextuAI-AppleSilicon.dmg` (`487 MB`, `510,575,081` bytes, Volume `TextuAI 1.1`, mount-verified)
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`487 MB`, `510,575,081` bytes, Volume `TextuAI 1.1`, mount-verified)
   - **DMG SHA-256:** `6b44c3a4a18034b740479b0c219a1e77b4bdb7cb81424b3d49cd410abfe4e3b0`
-  - **Update Manifest:** `/Users/florent/Desktop/TextuAI/dist/latest.json`
-  - **Google Drive Sync:** Copied byte-for-byte (`510,575,081` bytes) to `~/Library/CloudStorage/GoogleDrive-florentkurtalani@gmail.com/My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+  - **Update Manifest:** `dist/latest.json`
+  - **Google Drive Sync:** Copied byte-for-byte (`510,575,081` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
 
 
