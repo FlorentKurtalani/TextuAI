@@ -197,6 +197,32 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **Update Manifest:** `dist/latest.json`
   - **Google Drive Sync:** Copied byte-for-byte (`521,920,832` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 12. TextuAI v2.0.0 Release (`feat/v2.0.0` → `main`, tag `v2.0.0`) — 90/9/1 Cognitive Book Engine & EditVeto Anti-Hallucination Architecture
+
+- **4-Layer `90/9/1` Cognitive Architecture (`backend/cognitive/`):**
+  1. **Layer 0 — Evidence-Quoted Book Comprehension & Unified Colophon (`comprehension.py`, `ollama_client.py`):** Inspects pages 1–10 (local Ollama auto-detecting `gemma4` / `gemma4-1564` with `think: false`, `temperature: 0.0` + deterministic bilingual fallback) extracting `Title`, `Subtitle`, `Author`, `Translator` (`Përkthyesi`), `Editor` (`Redaktori`), `Lektor` (`Lektori`), `Publisher`, `Year`, `Special Notes` (`Parathënie`, `Kushtim`), and `expected_toc`. Rejects every field lacking verified verbatim text evidence in pages 1–10 (zero memory hallucination) and generates a clean publisher-grade `colophon.xhtml` front-matter page.
+  2. **Layer 1 — Fast Vision Base + XY-Cut Layout + Suspicious-Span Detector (`layout.py`, `suspicious.py`, `vision_ocr.swift --json`):** Segments 2-column pages strictly Column 1 top-to-bottom → Column 2 top-to-bottom, flags non-Albanian OCR glyphs (`ě/ĕ/ė/è/é/ê/ẽ/ğ/ć/č/ş/ţ/ł`), mid-sentence `J`/`I`/`1` glitches (`Jloj`), low-confidence OCR lines, and builds a per-book Protected Glossary (proper nouns, repeated clean words, Albanian Geg dialect words `asht`/`qishtu`/`shkue`, foreign loanwords, IPA brackets).
+  3. **Layer 2 — Selective Deep AI MLX Crop Re-Read (`suspicious.py`):** Re-reads ONLY flagged suspicious lines via local Apple MLX with visual consensus voting, 25s timeout, and `mx.clear_cache()` every 5 crops.
+  4. **Layer 3 — Constrained Local LLM Repair + Mandatory `EditVeto` Gate (`edit_veto.py`):** Enforces Word-Count Lock (±2 words), ≥92% Alignment Lock, and 4 per-word gates (not in Protected Glossary, flagged suspicious, Levenshtein ≤ 2/3, and Empirical OCR Visual Confusion Matrix). Accepts `kohě → kohë`, `tillě → tillë`, `pěr → për`, `idetě → idetë`, `Jloj → lloj`, `veğantë → veçantë`, `diatektikë → dialektikë`, `realifet → realitet` while strictly VETOING Geg dialect modernization (`asht`, `për me shkue`, `qishtu`) and paraphrases.
+- **Visual, Structural & KDP EPUB3 Upgrades (`structure_audit.py`, `pdf_ingest.py`, `export.py`, `epub_validator.py`, `frontend/`):**
+  - **3-Filter Structural Sequence Auditor:** Recovers subtle missed Roman/Arabic headings (`I. Hyrja` .. `IV. Kthesa` before `V. Përfundimi`) in strictly monotonic page order, wiring 100% verified clickable hyperlinks across `nav.xhtml`, `toc.ncx`, and inline `toc_page.xhtml`.
+  - **Tables, Lists, Multi-Page Footnotes & Clickable B&W Figure Appendix:** Preserves `≤4`-col tables as semantic `<table>` / GFM tables, rasterizes `>4`-col wide tables to crisp B&W figures, preserves `<ul>`/`<ol>` lists, stitches multi-page footnotes cleanly, and offers `Figures: B&W Appendix` (default, with bi-directional `figures.xhtml#fig-N` ↔ `↩` links) vs `Inline B&W`.
+  - **Studio v2.0.0 UI:** Adds `Fast (Vision)` vs `Cognitive AI (99.9%)` pills, live Ollama/MLX status badge, `Figures` mode pill, and a transparent **`AI Audit` / `Auditim AI`** tab (EN + SQ parity, zero footer credit).
+- **Measured Speed (`tests/fixtures/v200_cognitive_book.pdf`, 8 pages):**
+  - **Digital 8-page book:** Fast `341 ms` (`0.04 s/page`) vs. Cognitive AI `243 ms` (`0.03 s/page`, `8` accepted edits, `4` recovered headings, `10/10` TOC links verified, `1` figure linked, `kindle_ready: true`).
+  - **Scanned 8-page rasterized book:** Fast (Vision) `1.24 s` (`0.15 s/page`) vs. Cognitive AI `90/9/1` **`5.43 s` (`0.68 s/page`)** including cold MLX load + `8` Vision base pages + `17` selective MLX crop re-reads across `6` flagged pages + `11` accepted EditVeto edits (`~3.3×` faster than full-page MLX, `kindle_ready: true`).
+- **Automated & Live `WKWebView` Verification:**
+  - Full `pytest` suite: **73 passed, 0 failed** (`11.26 s`), including `tests/test_v200_cognitive.py` covering all 10 guardrails.
+  - Live `/Applications/TextuAI.app` (`v2.0.0`) + `WKWebView` QA: verified `/api/health` (`version: "2.0.0"`, `mlx_available: true`, `vision_available: true`), zero Terminal window, `AI Audit` / `Auditim AI` tab, `Kindle-Ready ✓` / `Gati për Kindle ✓`, Dark EN + Light SQ, and **0 console errors**.
+- **Final `v2.0.0` Artifacts & Google Drive Sync:**
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`511 MB`, `536,267,566` bytes, Volume `TextuAI 2.0.0`, mount-verified)
+  - **DMG SHA-256:** `78d58e10bc92915091f008adee1ca00bf4ce5927bf06e0509da75c014011ca0d`
+  - **Update Manifest:** `dist/latest.json`
+  - **Google Drive Sync:** Copied byte-for-byte (`536,267,566` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 
