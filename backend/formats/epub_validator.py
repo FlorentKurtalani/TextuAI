@@ -1,13 +1,16 @@
 """Built-in Amazon KDP & EPUB3 structural validator for TextuAI.
 
-Performs 7 concrete checks directly on an `.epub` archive:
+Performs 8 concrete checks directly on an `.epub` archive:
 1. `mimetype_valid`: First ZIP entry, uncompressed (`ZIP_STORED`), exact `application/epub+zip`.
 2. `container_valid`: `META-INF/container.xml` valid XML pointing to a valid `.opf` XML file.
 3. `xhtml_well_formed`: Every `.xhtml`/`.html` archive member parses cleanly as strict XML.
-4. `nav_valid`: EPUB3 nav document exists with `<nav epub:type="toc">` and valid archive link targets.
+4. `nav_valid`: EPUB3 nav document exists with `<nav epub:type="toc">` and 100% of TOC links
+   resolve to both an existing `.xhtml` file and existing `#fragment` anchor id.
 5. `footnote_anchors_valid`: Every `epub:type="noteref"` and `.fn-back` link resolves to an existing `id`.
-6. `cover_valid`: Any referenced cover image exists in the archive and is > 100 bytes.
-7. `kdp_css_compliant`: `style/main.css` does not force `font-size`, `line-height`, `font-family`, `color`,
+6. `figures_valid`: Every `.figure-ref-link` resolves to an existing file + `#id`, every `<img>` `src`
+   exists in the archive and is non-empty, and every figure back-link resolves cleanly.
+7. `cover_valid`: Any referenced cover image exists in the archive and is > 100 bytes.
+8. `kdp_css_compliant`: `style/main.css` does not force `font-size`, `line-height`, `font-family`, `color`,
    or non-zero fixed horizontal margins/width (`px`/`pt`/`cm`/`in`) on `body`.
 """
 
@@ -80,7 +83,6 @@ def _iter_css_rules(css_text: str) -> list[tuple[str, str]]:
             break
         selector = stripped[pos:open_idx].strip()
 
-        # Find matching closing brace accounting for nested blocks (e.g., @media).
         depth = 1
         scan = open_idx + 1
         while scan < length and depth > 0:
@@ -97,7 +99,6 @@ def _iter_css_rules(css_text: str) -> list[tuple[str, str]]:
         if not selector:
             continue
         if selector.startswith("@"):
-            # Recurse into @media / @supports blocks, skip @font-face / @page / @charset.
             if selector.lower().startswith(("@media", "@supports")):
                 rules.extend(_iter_css_rules(body))
             continue
@@ -138,10 +139,11 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
     """Validate an EPUB3 archive for structural integrity and Amazon KDP readiness.
 
     Returns a dictionary containing:
-    - ``valid``: True if all structural EPUB3 checks (1–6) pass with zero errors.
+    - ``valid``: True if all structural EPUB3 checks pass with zero errors.
     - ``kindle_ready``: True if ``valid`` and ``kdp_css_compliant`` is True.
-    - ``checks``: Mapping of the 7 boolean checks.
-    - ``noteref_count``, ``footnote_count``, ``has_cover``, ``broken_anchors``, ``errors``, ``warnings``.
+    - ``checks``: Mapping of the 8 boolean checks.
+    - ``noteref_count``, ``footnote_count``, ``toc_links_verified``, ``toc_links_total``,
+      ``figures_verified``, ``has_cover``, ``broken_anchors``, ``errors``, ``warnings``.
     """
     path = Path(epub_path)
     errors: list[str] = []
@@ -154,11 +156,15 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
         "xhtml_well_formed": False,
         "nav_valid": False,
         "footnote_anchors_valid": False,
+        "figures_valid": False,
         "cover_valid": False,
         "kdp_css_compliant": False,
     }
     noteref_count = 0
     footnote_count = 0
+    toc_links_verified = 0
+    toc_links_total = 0
+    figures_verified = 0
     has_cover = False
 
     def _result() -> dict[str, Any]:
@@ -169,6 +175,9 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
             "checks": checks,
             "noteref_count": noteref_count,
             "footnote_count": footnote_count,
+            "toc_links_verified": toc_links_verified,
+            "toc_links_total": toc_links_total,
+            "figures_verified": figures_verified,
             "has_cover": has_cover,
             "broken_anchors": broken_anchors,
             "errors": errors,
@@ -288,7 +297,7 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                     }
             checks["xhtml_well_formed"] = all_well_formed
 
-        # 4. nav_valid
+        # 4. nav_valid (100% of TOC links verified: both file existence and #fragment anchor)
         nav_path: str | None = None
         for item in manifest_items.values():
             if "nav" in item["properties"].split():
@@ -315,14 +324,15 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
             if not toc_navs:
                 errors.append(f"Navigation document '{nav_path}' missing <nav epub:type='toc'>.")
             else:
-                valid_nav_links = 0
                 broken_nav_links: list[str] = []
                 for nav_el in toc_navs:
                     for a_el in nav_el.iter():
                         if _local_name(a_el.tag).lower() != "a":
                             continue
+                        toc_links_total += 1
                         href = (a_el.attrib.get("href") or "").strip()
                         if not href:
+                            broken_nav_links.append(f"{nav_path} -> empty href")
                             continue
                         file_part, frag = (href.split("#", 1) + [""])[:2]
                         target_file = (
@@ -331,35 +341,67 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                         if target_file not in name_set:
                             broken_nav_links.append(f"{nav_path} -> {href} (missing file)")
                             continue
-                        if frag and target_file in ids_by_file and unquote(frag) not in ids_by_file[target_file]:
-                            broken_nav_links.append(f"{nav_path} -> {href} (missing anchor #{frag})")
-                            continue
-                        valid_nav_links += 1
+                        if frag:
+                            target_id = unquote(frag)
+                            if target_file not in ids_by_file or target_id not in ids_by_file[target_file]:
+                                broken_nav_links.append(f"{nav_path} -> {href} (missing anchor #{frag})")
+                                continue
+                        toc_links_verified += 1
 
-                if valid_nav_links == 0:
+                # Also verify inline TOC page links (`toc_page.xhtml`) if present.
+                for entry, root in parsed_xhtml.items():
+                    if posixpath.basename(entry).lower() != "toc_page.xhtml":
+                        continue
+                    tdir = posixpath.dirname(entry)
+                    for a_el in root.iter():
+                        if _local_name(a_el.tag).lower() != "a":
+                            continue
+                        href = (a_el.attrib.get("href") or "").strip()
+                        if not href:
+                            broken_nav_links.append(f"{entry} -> empty href")
+                            continue
+                        file_part, frag = (href.split("#", 1) + [""])[:2]
+                        target_file = entry if not file_part else _resolve_zip_path(tdir, file_part)
+                        if target_file not in name_set:
+                            broken_nav_links.append(f"{entry} -> {href} (missing file)")
+                            continue
+                        if frag:
+                            target_id = unquote(frag)
+                            if target_file not in ids_by_file or target_id not in ids_by_file[target_file]:
+                                broken_nav_links.append(f"{entry} -> {href} (missing anchor #{frag})")
+
+                if toc_links_total == 0:
                     errors.append(
                         f"Navigation document '{nav_path}' contains no valid TOC <a> links."
                     )
                 if broken_nav_links:
                     for b in broken_nav_links:
                         errors.append(f"Broken TOC link: {b}")
-                if valid_nav_links > 0 and not broken_nav_links:
+                if toc_links_total > 0 and toc_links_verified == toc_links_total and not broken_nav_links:
                     checks["nav_valid"] = True
 
-        # 5. footnote_anchors_valid
-        def _validate_fn_link(source_file: str, href: str, label: str) -> None:
+        # Helper to resolve internal XHTML anchor links
+        def _validate_anchor_link(
+            source_file: str,
+            href: str,
+            label: str,
+            err_prefix: str,
+            *,
+            require_fragment: bool = True,
+        ) -> bool:
             if not href:
                 msg = f"{source_file}: {label} has empty href"
                 broken_anchors.append(msg)
-                errors.append(f"Broken footnote anchor: {msg}")
-                return
+                errors.append(f"{err_prefix}: {msg}")
+                return False
             if href.startswith("#"):
                 target_id = unquote(href[1:])
                 if not target_id or target_id not in ids_by_file.get(source_file, set()):
                     msg = f"{source_file}: {label} href='{href}' target id not found"
                     broken_anchors.append(msg)
-                    errors.append(f"Broken footnote anchor: {msg}")
-                return
+                    errors.append(f"{err_prefix}: {msg}")
+                    return False
+                return True
             if "#" in href:
                 rel_part, frag = href.split("#", 1)
                 target_file = _resolve_zip_path(posixpath.dirname(source_file), rel_part)
@@ -367,12 +409,24 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                 if target_file not in ids_by_file or target_id not in ids_by_file[target_file]:
                     msg = f"{source_file}: {label} href='{href}' target not found"
                     broken_anchors.append(msg)
-                    errors.append(f"Broken footnote anchor: {msg}")
-                return
-            msg = f"{source_file}: {label} href='{href}' missing fragment identifier"
-            broken_anchors.append(msg)
-            errors.append(f"Broken footnote anchor: {msg}")
+                    errors.append(f"{err_prefix}: {msg}")
+                    return False
+                return True
+            if require_fragment:
+                msg = f"{source_file}: {label} href='{href}' missing fragment identifier"
+                broken_anchors.append(msg)
+                errors.append(f"{err_prefix}: {msg}")
+                return False
+            target_file = _resolve_zip_path(posixpath.dirname(source_file), href)
+            if target_file not in name_set:
+                msg = f"{source_file}: {label} href='{href}' target file not found"
+                broken_anchors.append(msg)
+                errors.append(f"{err_prefix}: {msg}")
+                return False
+            return True
 
+        # 5. footnote_anchors_valid
+        fn_broken = 0
         for entry, root in parsed_xhtml.items():
             for el in root.iter():
                 tag = _local_name(el.tag).lower()
@@ -387,13 +441,87 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                     href = (el.attrib.get("href") or "").strip()
                     if "noteref" in epub_types or role == "doc-noteref":
                         noteref_count += 1
-                        _validate_fn_link(entry, href, "noteref")
+                        if not _validate_anchor_link(entry, href, "noteref", "Broken footnote anchor"):
+                            fn_broken += 1
                     if "fn-back" in classes:
-                        _validate_fn_link(entry, href, "fn-back")
+                        if not _validate_anchor_link(entry, href, "fn-back", "Broken footnote anchor"):
+                            fn_broken += 1
 
-        checks["footnote_anchors_valid"] = len(broken_anchors) == 0
+        checks["footnote_anchors_valid"] = fn_broken == 0
 
-        # 6. cover_valid
+        # Identify cover XHTML pages so cover <img> checks remain scoped to cover_valid
+        cover_pages: set[str] = {
+            entry
+            for entry in parsed_xhtml
+            if posixpath.basename(entry).lower() == "cover.xhtml"
+        }
+        if "cover" in manifest_items and manifest_items["cover"]["href"] in parsed_xhtml:
+            cover_pages.add(manifest_items["cover"]["href"])
+
+        # 6. figures_valid
+        figures_ok = True
+        for entry, root in parsed_xhtml.items():
+            entry_dir = posixpath.dirname(entry)
+            is_cover_page = entry in cover_pages
+
+            for el in root.iter():
+                tag = _local_name(el.tag).lower()
+                classes = set((el.attrib.get("class") or "").split())
+
+                # 6a. Every figure-ref-link resolves to an existing file + #id
+                if tag == "a" and "figure-ref-link" in classes:
+                    href = (el.attrib.get("href") or "").strip()
+                    if not _validate_anchor_link(
+                        entry,
+                        href,
+                        "figure-ref-link",
+                        "Broken figure link",
+                        require_fragment=True,
+                    ):
+                        figures_ok = False
+
+                # 6b. Every non-cover <img> src exists in the ZIP and is non-empty
+                if tag == "img" and not is_cover_page:
+                    src = (el.attrib.get("src") or "").strip()
+                    if not src:
+                        figures_ok = False
+                        errors.append(f"Empty <img> src in '{entry}'.")
+                    else:
+                        target_img = _resolve_zip_path(entry_dir, src)
+                        if target_img not in name_set:
+                            figures_ok = False
+                            errors.append(
+                                f"Missing figure image '{target_img}' referenced from '{entry}'."
+                            )
+                        else:
+                            img_data = zf.read(target_img)
+                            if len(img_data) == 0:
+                                figures_ok = False
+                                errors.append(
+                                    f"Empty figure image '{target_img}' (0 bytes) referenced from '{entry}'."
+                                )
+                            else:
+                                figures_verified += 1
+
+                # 6c. Every back-link inside <figure> resolves cleanly
+                if tag == "figure":
+                    for child in el.iter():
+                        if _local_name(child.tag).lower() == "a":
+                            c_classes = set((child.attrib.get("class") or "").split())
+                            if "fn-back" in c_classes or "fig-back" in c_classes:
+                                href = (child.attrib.get("href") or "").strip()
+                                if not _validate_anchor_link(
+                                    entry,
+                                    href,
+                                    "figure-back-link",
+                                    "Broken figure back-link",
+                                    require_fragment=True,
+                                ):
+                                    figures_ok = False
+
+        checks["figures_valid"] = figures_ok
+
+        # 7. cover_valid
         cover_targets: set[str] = set()
         if opf_root is not None:
             for item_id, item in manifest_items.items():
@@ -407,17 +535,7 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                     elif ref_id:
                         cover_targets.add(_resolve_zip_path(opf_dir, ref_id))
 
-        # Also inspect any cover XHTML page for embedded <img>/<image> targets.
-        cover_pages = [
-            entry
-            for entry in parsed_xhtml
-            if posixpath.basename(entry).lower() == "cover.xhtml"
-        ]
-        if "cover" in manifest_items and manifest_items["cover"]["href"] in parsed_xhtml:
-            if manifest_items["cover"]["href"] not in cover_pages:
-                cover_pages.append(manifest_items["cover"]["href"])
-
-        for cpage in cover_pages:
+        for cpage in sorted(cover_pages):
             cdir = posixpath.dirname(cpage)
             for el in parsed_xhtml[cpage].iter():
                 tag = _local_name(el.tag).lower()
@@ -453,7 +571,7 @@ def validate_epub(epub_path: Path) -> dict[str, Any]:
                         )
             checks["cover_valid"] = cover_ok
 
-        # 7. kdp_css_compliant
+        # 8. kdp_css_compliant
         css_targets: list[str] = []
         if opf_path is not None:
             main_css = _resolve_zip_path(opf_dir, "style/main.css")

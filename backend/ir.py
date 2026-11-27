@@ -46,7 +46,8 @@ class TextBlock:
     """A single semantic block within a document."""
 
     kind: str = "paragraph"
-    # Kinds: heading, paragraph, list_item, blockquote, code, hr,
+    # Kinds: heading, paragraph, list_item, ordered_list_item, table, figure_ref,
+    #        blockquote, code, hr,
     #        scene_heading, action, character, parenthetical, dialogue, transition
     text: str = ""
     level: int = 0
@@ -57,9 +58,120 @@ class TextBlock:
     font_size: float | None = None
     is_bold: bool = False
     is_ocr: bool = False
+    table_rows: list[list[str]] | None = None
+    figure_id: str | None = None
+    confidence: float | None = None
 
     def __post_init__(self) -> None:
         self.text = normalize_text(self.text)
+        if self.table_rows:
+            self.table_rows = [
+                [normalize_text(cell).strip() for cell in row] for row in self.table_rows
+            ]
+
+
+@dataclass
+class Figure:
+    """An extracted figure/diagram or rasterized complex table for B&W Appendix or Inline mode."""
+
+    id: str
+    caption: str = ""
+    image_bytes: bytes = b""
+    mime: str = "image/png"
+    page: int | None = None
+    chapter_index: int = 1
+    is_table_fallback: bool = False
+    width: int = 0
+    height: int = 0
+
+    def __post_init__(self) -> None:
+        self.id = normalize_text(self.id).strip()
+        self.caption = normalize_text(self.caption).strip()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "caption": self.caption,
+            "mime": self.mime,
+            "page": self.page,
+            "chapter_index": self.chapter_index,
+            "is_table_fallback": self.is_table_fallback,
+            "width": self.width,
+            "height": self.height,
+            "size_bytes": len(self.image_bytes),
+        }
+
+
+@dataclass
+class BookIntelligence:
+    """Evidence-quoted Book Intelligence Profile & Colophon extracted from opening pages."""
+
+    title: str = ""
+    subtitle: str = ""
+    author: str = ""
+    translator: str = ""
+    editor: str = ""
+    proofreader_lektor: str = ""
+    publisher: str = ""
+    year: str = ""
+    language: str = "sq"
+    genre: str = ""
+    special_notes: list[dict[str, Any]] = field(default_factory=list)
+    expected_toc: list[str] = field(default_factory=list)
+    evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.title = normalize_text(self.title).strip()
+        self.subtitle = normalize_text(self.subtitle).strip()
+        self.author = normalize_text(self.author).strip()
+        self.translator = normalize_text(self.translator).strip()
+        self.editor = normalize_text(self.editor).strip()
+        self.proofreader_lektor = normalize_text(self.proofreader_lektor).strip()
+        self.publisher = normalize_text(self.publisher).strip()
+        self.year = normalize_text(self.year).strip()
+        self.genre = normalize_text(self.genre).strip()
+
+    def has_colophon_data(self) -> bool:
+        return any(
+            [
+                self.author,
+                self.translator,
+                self.editor,
+                self.proofreader_lektor,
+                self.publisher,
+                self.year,
+            ]
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class AIAuditReport:
+    """Full transparency audit trail for the 90/9/1 Cognitive Book Engine."""
+
+    mode: str = "fast"  # "fast" | "cognitive"
+    llm_engine: str = "none"
+    pages_vision: int = 0
+    pages_mlx_reread: int = 0
+    crops_mlx_reread: int = 0
+    sentences_llm_repaired: int = 0
+    accepted_edits: list[dict[str, Any]] = field(default_factory=list)
+    vetoed_edits: list[dict[str, Any]] = field(default_factory=list)
+    protected_glossary_count: int = 0
+    recovered_headings: list[dict[str, Any]] = field(default_factory=list)
+    advisory_notes: list[str] = field(default_factory=list)
+    toc_links_verified: int = 0
+    toc_links_total: int = 0
+    figures_linked: int = 0
+    tables_structured: int = 0
+    tables_rasterized: int = 0
+    colophon_fields: dict[str, Any] = field(default_factory=dict)
+    colophon_evidence: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -117,6 +229,9 @@ class DocumentMetadata:
     subtitle: str = ""
     author: str = ""
     author_sort: str = ""
+    translator: str = ""
+    editor: str = ""
+    proofreader: str = ""
     language: str = "en"
     publisher: str = ""
     year: str = ""
@@ -133,6 +248,9 @@ class DocumentMetadata:
         self.subtitle = normalize_text(self.subtitle)
         self.author = normalize_text(self.author)
         self.author_sort = normalize_text(self.author_sort)
+        self.translator = normalize_text(self.translator)
+        self.editor = normalize_text(self.editor)
+        self.proofreader = normalize_text(self.proofreader)
         self.publisher = normalize_text(self.publisher)
         self.year = normalize_text(self.year)
         self.series = normalize_text(self.series)
@@ -195,6 +313,60 @@ def _render_inline_plain(text: str, known_fn_ids: set[str]) -> str:
     return _FN_REF_RE.sub(_replace, text)
 
 
+def _table_to_markdown(rows: list[list[str]]) -> str:
+    """Render structured table rows as clean GitHub-Flavored Markdown table."""
+    if not rows:
+        return ""
+    max_cols = max(len(r) for r in rows)
+    if max_cols == 0:
+        return ""
+    norm_rows = [r + [""] * (max_cols - len(r)) for r in rows]
+
+    def _esc(cell: str) -> str:
+        return normalize_text(cell).replace("|", "\\|").replace("\n", " ").strip()
+
+    header = "| " + " | ".join(_esc(c) for c in norm_rows[0]) + " |"
+    sep = "| " + " | ".join("---" for _ in range(max_cols)) + " |"
+    body = ["| " + " | ".join(_esc(c) for c in r) + " |" for r in norm_rows[1:]]
+    return "\n".join([header, sep, *body])
+
+
+def _table_to_html(rows: list[list[str]]) -> str:
+    """Render structured table rows as semantic XHTML table (KDP reflowable safe)."""
+    if not rows:
+        return ""
+    max_cols = max(len(r) for r in rows)
+    if max_cols == 0:
+        return ""
+    norm_rows = [r + [""] * (max_cols - len(r)) for r in rows]
+    parts = ['<table class="data-table">', "<thead><tr>"]
+    for cell in norm_rows[0]:
+        parts.append(f"<th>{html.escape(normalize_text(cell).strip())}</th>")
+    parts.append("</tr></thead>")
+    if len(norm_rows) > 1:
+        parts.append("<tbody>")
+        for row in norm_rows[1:]:
+            parts.append("<tr>")
+            for cell in row:
+                parts.append(f"<td>{html.escape(normalize_text(cell).strip())}</td>")
+            parts.append("</tr>")
+        parts.append("</tbody>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _figure_ref_label(fig_num: int, language: str, caption: str = "") -> str:
+    if language == "sq":
+        base = f"Figura {fig_num} — Shiko imazhin ↗"
+    elif language == "bilingual":
+        base = f"Fig. {fig_num} / Figura {fig_num} — View / Shiko ↗"
+    else:
+        base = f"Fig. {fig_num} — View Image ↗"
+    if caption:
+        return f"[ {base}: {caption} ]"
+    return f"[ {base} ]"
+
+
 @dataclass
 class DocumentIR:
     """Unified Intermediate Representation shared across ingest, cleaner, OCR, and export."""
@@ -202,6 +374,10 @@ class DocumentIR:
     metadata: DocumentMetadata = field(default_factory=DocumentMetadata)
     blocks: list[TextBlock] = field(default_factory=list)
     footnotes: list[Footnote] = field(default_factory=list)
+    figures: list[Figure] = field(default_factory=list)
+    figure_mode: str = "appendix"  # "appendix" | "inline"
+    colophon: BookIntelligence | None = None
+    ai_audit: AIAuditReport = field(default_factory=AIAuditReport)
     page_separator_ys: dict[int, list[float]] = field(default_factory=dict)
     cover_bytes: bytes | None = None
     cover_mime: str = "image/png"
@@ -223,13 +399,34 @@ class DocumentIR:
         return self.raw_markdown
 
     def to_markdown(self, preserve_structure: bool = True) -> str:
-        """Render the IR to clean UTF-8 NFC Markdown with standard `[^n]` footnotes."""
+        """Render the IR to clean UTF-8 NFC Markdown with standard `[^n]` footnotes, tables & lists."""
+        fig_index = {f.id: (i, f) for i, f in enumerate(self.figures, start=1)}
         out: list[str] = []
+        ordered_seq = 0
+
         for blk in self.blocks:
             txt = blk.text.strip()
+            if blk.kind != "ordered_list_item":
+                ordered_seq = 0
             if blk.kind == "hr":
                 if preserve_structure:
                     out.append("---")
+                continue
+            if blk.kind == "table" and blk.table_rows:
+                if preserve_structure:
+                    out.append(_table_to_markdown(blk.table_rows))
+                else:
+                    out.append("\n".join(" | ".join(r) for r in blk.table_rows))
+                continue
+            if blk.kind == "figure_ref":
+                fid = blk.figure_id or ""
+                idx_pair = fig_index.get(fid)
+                if idx_pair:
+                    fnum, fig = idx_pair
+                    label = _figure_ref_label(fnum, self.metadata.language, fig.caption)
+                    out.append(f"[{label}](#{fig.id})")
+                elif txt:
+                    out.append(txt)
                 continue
             if not txt:
                 continue
@@ -243,10 +440,12 @@ class DocumentIR:
                 lvl = max(1, min(6, blk.level or 1))
                 out.append(f"{'#' * lvl} {txt}")
             elif kind == "list_item":
-                if txt.startswith(("- ", "* ", "• ")):
-                    out.append(f"- {txt[2:].strip()}")
-                else:
-                    out.append(f"- {txt}")
+                cleaned_li = re.sub(r"^(?:[-*•▪○–—]\s+)", "", txt).strip()
+                out.append(f"- {cleaned_li}")
+            elif kind == "ordered_list_item":
+                ordered_seq += 1
+                cleaned_oli = re.sub(r"^(?:(?:\d+|[A-Za-z])[.)]\s+)", "", txt).strip()
+                out.append(f"{ordered_seq}. {cleaned_oli}")
             elif kind == "blockquote":
                 lines = [f"> {line}" for line in txt.splitlines()]
                 out.append("\n".join(lines))
@@ -276,8 +475,24 @@ class DocumentIR:
     def to_plain_text(self, preserve_structure: bool = True) -> str:
         """Render the IR to clean UTF-8 NFC plain text with a dedicated Notes section."""
         known_fn_ids = {fn.id for fn in self.footnotes}
+        fig_index = {f.id: (i, f) for i, f in enumerate(self.figures, start=1)}
         out: list[str] = []
+        ordered_seq = 0
         for blk in self.blocks:
+            if blk.kind != "ordered_list_item":
+                ordered_seq = 0
+            if blk.kind == "table" and blk.table_rows:
+                out.append("\n".join(" | ".join(r) for r in blk.table_rows))
+                continue
+            if blk.kind == "figure_ref":
+                fid = blk.figure_id or ""
+                idx_pair = fig_index.get(fid)
+                if idx_pair:
+                    fnum, fig = idx_pair
+                    out.append(_figure_ref_label(fnum, self.metadata.language, fig.caption))
+                elif blk.text.strip():
+                    out.append(blk.text.strip())
+                continue
             txt = _render_inline_plain(blk.text.strip(), known_fn_ids)
             if blk.kind == "hr":
                 if preserve_structure:
@@ -303,8 +518,12 @@ class DocumentIR:
             elif kind == "transition":
                 out.append(f"                              {txt.upper()}")
             elif kind == "list_item":
-                clean_item = txt[2:].strip() if txt.startswith(("- ", "* ", "• ")) else txt
+                clean_item = re.sub(r"^(?:[-*•▪○–—]\s+)", "", txt).strip()
                 out.append(f"• {clean_item}")
+            elif kind == "ordered_list_item":
+                ordered_seq += 1
+                clean_item = re.sub(r"^(?:(?:\d+|[A-Za-z])[.)]\s+)", "", txt).strip()
+                out.append(f"{ordered_seq}. {clean_item}")
             else:
                 out.append(txt)
 
@@ -327,17 +546,22 @@ class DocumentIR:
         footnotes: list[Footnote] | None = None,
         heading_anchors: dict[int, str] | None = None,
         chapter_index: int = 1,
+        figure_href_map: dict[str, str] | None = None,
+        figure_src_map: dict[str, str] | None = None,
     ) -> str:
         """Render clean semantic HTML5/XHTML body fragment for PDF, EPUB3, and RTF exporters."""
         raw_footnotes = self.footnotes if footnotes is None else footnotes
         active_footnotes = [fn for fn in raw_footnotes if fn.text.strip()]
-        # In EPUB mode only link footnotes that actually exist in this chapter's notes section
-        # so zero broken noteref anchors can ever occur.
         if epub_mode:
             known_fn_ids = {fn.id for fn in active_footnotes}
         else:
-            known_fn_ids = {fn.id for fn in active_footnotes} | {fn.id for fn in self.footnotes if fn.text.strip()}
+            known_fn_ids = {fn.id for fn in active_footnotes} | {
+                fn.id for fn in self.footnotes if fn.text.strip()
+            }
         anchors = heading_anchors or {}
+        fig_index = {f.id: (i, f) for i, f in enumerate(self.figures, start=1)}
+        fig_hrefs = figure_href_map or {}
+        fig_srcs = figure_src_map or {}
 
         # Build chapter-scoped KDP-compliant anchor slugs (`cX-nY`) and display labels.
         fn_slug_map: dict[str, str] = {}
@@ -348,14 +572,14 @@ class DocumentIR:
             fn_label_map[fn.id] = fn.id or str(seq)
 
         parts: list[str] = []
-        in_list = False
-        after_break_or_heading = True  # First paragraph after chapter start/heading/hr has text-indent: 0
+        list_tag: str | None = None  # "ul" | "ol" | None
+        after_break_or_heading = True
 
         def close_list() -> None:
-            nonlocal in_list
-            if in_list:
-                parts.append("</ul>")
-                in_list = False
+            nonlocal list_tag
+            if list_tag is not None:
+                parts.append(f"</{list_tag}>")
+                list_tag = None
 
         for idx, blk in enumerate(self.blocks):
             txt = blk.text.strip()
@@ -363,6 +587,41 @@ class DocumentIR:
                 close_list()
                 if preserve_structure:
                     parts.append("<hr />")
+                    after_break_or_heading = True
+                continue
+            if blk.kind == "table" and blk.table_rows:
+                close_list()
+                parts.append(_table_to_html(blk.table_rows))
+                after_break_or_heading = True
+                continue
+            if blk.kind == "figure_ref":
+                close_list()
+                fid = blk.figure_id or ""
+                idx_pair = fig_index.get(fid)
+                if idx_pair:
+                    fnum, fig = idx_pair
+                    safe_fid = html.escape(fig.id)
+                    cap_esc = html.escape(fig.caption)
+                    if self.figure_mode == "inline" and fid in fig_srcs:
+                        src = html.escape(fig_srcs[fid])
+                        cap_html = f"<figcaption>{cap_esc}</figcaption>" if cap_esc else ""
+                        parts.append(
+                            f'<figure id="{safe_fid}" class="inline-figure">'
+                            f'<img src="{src}" alt="{cap_esc or f"Figure {fnum}"}" />'
+                            f"{cap_html}</figure>"
+                        )
+                    else:
+                        href = html.escape(fig_hrefs.get(fid, f"#{fig.id}"))
+                        label_esc = html.escape(
+                            _figure_ref_label(fnum, self.metadata.language, fig.caption)
+                        )
+                        parts.append(
+                            f'<p class="figure-ref-frame" id="ref-{safe_fid}">'
+                            f'<a href="{href}" class="figure-ref-link">{label_esc}</a></p>'
+                        )
+                    after_break_or_heading = True
+                elif txt:
+                    parts.append(f'<p class="figure-ref-frame">{html.escape(txt)}</p>')
                     after_break_or_heading = True
                 continue
             if not txt:
@@ -385,11 +644,16 @@ class DocumentIR:
                 continue
 
             kind = blk.kind
-            if kind == "list_item":
-                if not in_list:
-                    parts.append("<ul>")
-                    in_list = True
-                clean_item = txt[2:].strip() if txt.startswith(("- ", "* ", "• ")) else txt
+            if kind in ("list_item", "ordered_list_item"):
+                desired = "ol" if kind == "ordered_list_item" else "ul"
+                if list_tag != desired:
+                    close_list()
+                    parts.append(f"<{desired}>")
+                    list_tag = desired
+                if kind == "ordered_list_item":
+                    clean_item = re.sub(r"^(?:(?:\d+|[A-Za-z])[.)]\s+)", "", txt).strip()
+                else:
+                    clean_item = re.sub(r"^(?:[-*•▪○–—]\s+)", "", txt).strip()
                 item_html = _render_inline_html(
                     clean_item,
                     epub_mode=epub_mode,
@@ -442,8 +706,6 @@ class DocumentIR:
         if active_footnotes:
             label = _notes_heading_label(self.metadata.language)
             if epub_mode:
-                # Track which footnote ids were actually referenced inline in this chapter
-                # so every back-link resolves to an existing ref-cX-nY anchor.
                 referenced_ids: set[str] = set()
                 for blk in self.blocks:
                     for fid in _FN_REF_RE.findall(blk.text):
@@ -488,4 +750,7 @@ class DocumentIR:
             "clean_stats": self.clean_stats.to_dict(),
             "block_count": len(self.blocks),
             "footnote_count": len(self.footnotes),
+            "figure_count": len(self.figures),
+            "colophon": self.colophon.to_dict() if self.colophon else None,
+            "ai_audit": self.ai_audit.to_dict(),
         }

@@ -42,15 +42,22 @@ _DEDUP_PROTECTED_KINDS: frozenset[str] = frozenset(
     }
 )
 
-# OCR-confused `e` accent -> Albanian `ë` / `Ë` translation table.
-_OCR_E_LOWER = "èéêẽēėę"
-_OCR_E_UPPER = "ÈÉÊẼĒĖĘ"
-_OCR_CONFUSED_CHARS: frozenset[str] = frozenset(_OCR_E_LOWER + _OCR_E_UPPER)
-_OCR_E_TRANSLATE = str.maketrans(
-    _OCR_E_LOWER + _OCR_E_UPPER,
-    "ë" * len(_OCR_E_LOWER) + "Ë" * len(_OCR_E_UPPER),
+# OCR-confused `e` accent -> Albanian `ë` / `Ë` and `ğ`/`Ğ` -> `ç`/`Ç` translation table.
+_OCR_E_LOWER = "èéêẽēėęěĕ"
+_OCR_E_UPPER = "ÈÉÊẼĒĖĘĚĔ"
+_OCR_C_LOWER = "ğ"
+_OCR_C_UPPER = "Ğ"
+_OCR_CONFUSED_CHARS: frozenset[str] = frozenset(
+    _OCR_E_LOWER + _OCR_E_UPPER + _OCR_C_LOWER + _OCR_C_UPPER
 )
-_OCR_E_RE = re.compile(f"[{_OCR_E_LOWER}{_OCR_E_UPPER}]")
+_OCR_E_TRANSLATE = str.maketrans(
+    _OCR_E_LOWER + _OCR_E_UPPER + _OCR_C_LOWER + _OCR_C_UPPER,
+    "ë" * len(_OCR_E_LOWER)
+    + "Ë" * len(_OCR_E_UPPER)
+    + "ç" * len(_OCR_C_LOWER)
+    + "Ç" * len(_OCR_C_UPPER),
+)
+_OCR_E_RE = re.compile(f"[{_OCR_E_LOWER}{_OCR_E_UPPER}{_OCR_C_LOWER}{_OCR_C_UPPER}]")
 
 # Common foreign loanwords strictly protected from `e`-accent normalization (case-insensitive).
 PROTECTED_LOANWORDS: frozenset[str] = frozenset(
@@ -297,7 +304,7 @@ def _normalize_token_diacritics(token: str) -> tuple[str, int]:
 
 
 def normalize_albanian_diacritics(text: str) -> tuple[str, int]:
-    """Normalize OCR-confused `e` accents (`è, é, ê, ẽ, ē, ė, ę` -> `ë`) in Albanian text.
+    """Normalize OCR-confused `e` accents (`è, é, ê, ẽ, ē, ė, ę, ě, ĕ` -> `ë`) and `ğ`/`Ğ` -> `ç`/`Ç`.
 
     Strictly protects IPA/phonetic brackets (`/.../` and `[...]`) and common foreign
     loanwords (case-insensitive, preserving original capitalization).

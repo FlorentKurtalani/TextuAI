@@ -72,6 +72,38 @@ _FOOTNOTE_BARE_NUM_RE = re.compile(r"^(?P<num>\d{1,3})\s+(?P<body>\S.+)$")
 # Text-only horizontal rule line separating body text from footnotes.
 _FOOTNOTE_RULE_TEXT_RE = re.compile(r"^[_—–\-─━=]{4,}$")
 
+# Terminal sentence punctuation indicating a complete footnote (not continuing to next page).
+_FN_TERMINAL_PUNCT: frozenset[str] = frozenset({".", "!", "?", "»", "”", '"', "…"})
+
+
+def _ends_with_terminal_punct(text: str) -> bool:
+    """Return True if ``text`` ends with terminal sentence punctuation."""
+    stripped = normalize_text(text).rstrip()
+    if not stripped:
+        return True
+    return stripped[-1] in _FN_TERMINAL_PUNCT
+
+
+def _stitch_footnote_continuation(
+    prev_text: str,
+    cont_text: str,
+    *,
+    is_albanian: bool = False,
+) -> str:
+    """Append a multi-page footnote continuation cleanly onto ``prev_text``."""
+    left = normalize_text(prev_text).rstrip()
+    right = normalize_text(cont_text).lstrip()
+    if not left:
+        return right
+    if not right:
+        return left
+    # Handle hyphenated word split across page break inside a footnote.
+    if left[-1] in "-\u00ad\u00ac\u2010\u2011\u2012\u2013\u2014\u2212":
+        joined, n_joined = dehyphenate_text(f"{left}\n{right}", is_albanian=is_albanian)
+        if n_joined > 0:
+            return _unwrap_plain_text(joined, is_albanian=is_albanian)
+    return normalize_text(f"{left} {right}")
+
 
 def _clean_spaces(text: str) -> str:
     """Replace non-breaking spaces with regular spaces while preserving newlines."""
@@ -382,11 +414,21 @@ def extract_and_link_footnotes(
     footnote_block_indices: set[int] = set()
     extracted: list[Footnote] = []
     next_fn_id = starting_id
+    last_fn_end_page: int | None = None
 
     for page_num in sorted_pages:
         idxs = page_indices[page_num]
         sep_ys = sep_map.get(page_num, []) if page_num is not None else []
         sep_y = max(sep_ys) if sep_ys else None
+
+        # Multi-page footnote continuation check: did Page N-1 end with an incomplete footnote?
+        prev_fn_open = bool(
+            extracted
+            and page_num is not None
+            and last_fn_end_page is not None
+            and page_num == last_fn_end_page + 1
+            and not _ends_with_terminal_punct(extracted[-1].text)
+        )
 
         # Precompute preceding text lookup for inline confirmation on bbox-less pages.
         page_fn_blocks_rev: list[TextBlock] = []
@@ -431,13 +473,28 @@ def extract_and_link_footnotes(
             has_lead_marker = bool(m_lead)
             has_strong_marker = bool(m_strong)
             has_bare_marker = bool(_FOOTNOTE_BARE_NUM_RE.match(first_line))
+            starts_continuation = bool(
+                first_line
+                and not has_lead_marker
+                and not has_bare_marker
+                and (first_line[0].islower() or first_line[0] in ",;:—–-")
+            )
 
             is_footnote = False
             if below_sep:
                 is_footnote = True
-            elif in_lower_band and smaller_font and (has_lead_marker or has_bare_marker or found_fn_below):
+            elif in_lower_band and smaller_font and (
+                has_lead_marker
+                or has_bare_marker
+                or found_fn_below
+                or (prev_fn_open and not has_lead_marker and (starts_continuation or pos == len(idxs) - 1))
+            ):
                 is_footnote = True
-            elif in_lower_half and smaller_font and (has_lead_marker or found_fn_below):
+            elif in_lower_half and smaller_font and (
+                has_lead_marker
+                or found_fn_below
+                or (prev_fn_open and starts_continuation)
+            ):
                 is_footnote = True
             elif in_lower_band and has_lead_marker and len(txt) <= 500:
                 is_footnote = True
@@ -506,7 +563,21 @@ def extract_and_link_footnotes(
         ]
         claimed_ids: set[str] = set()
 
-        for orig_marker, fn_body in parsed_entries:
+        for entry_idx, (orig_marker, fn_body) in enumerate(parsed_entries):
+            # Multi-page footnote continuation stitching: append unmarked continuation
+            # directly onto the previous incomplete footnote instead of creating an orphan.
+            if entry_idx == 0 and not orig_marker and prev_fn_open and extracted:
+                extracted[-1] = replace(
+                    extracted[-1],
+                    text=_stitch_footnote_continuation(
+                        extracted[-1].text,
+                        fn_body,
+                        is_albanian=doc_is_albanian,
+                    ),
+                )
+                last_fn_end_page = page_num
+                continue
+
             fid = str(next_fn_id)
             next_fn_id += 1
             marker_label = orig_marker or fid
@@ -524,6 +595,7 @@ def extract_and_link_footnotes(
                     page=page_num,
                 )
             )
+            last_fn_end_page = page_num
 
     surviving = [blk for idx, blk in enumerate(working) if idx not in footnote_block_indices]
     return surviving, extracted

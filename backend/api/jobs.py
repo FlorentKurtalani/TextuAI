@@ -65,6 +65,9 @@ class JobRecord:
     smart_filename: str = ""
     cover_preview_data_url: str | None = None
     epub_validation: dict[str, Any] | None = None
+    ai_audit: dict[str, Any] | None = None
+    colophon: dict[str, Any] | None = None
+    figure_mode: str = "appendix"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     # Internal fields retained for instant metadata edit & re-export (NOT serialized).
     ir: Any = field(default=None, repr=False)
@@ -91,6 +94,9 @@ class JobRecord:
             "smart_filename": self.smart_filename,
             "cover_preview_data_url": self.cover_preview_data_url,
             "epub_validation": self.epub_validation,
+            "ai_audit": self.ai_audit,
+            "colophon": self.colophon,
+            "figure_mode": self.figure_mode,
             "created_at": self.created_at,
         }
 

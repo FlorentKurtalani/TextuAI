@@ -9,6 +9,7 @@ from backend.formats.ingest import (
     SUPPORTED_INPUT_EXTENSIONS,
     ingest_file,
 )
+from backend.formats.layout import order_blocks_xy_cut
 from backend.formats.pdf_ingest import parse_page_range
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "SUPPORTED_OUTPUT_FORMATS",
     "export_document",
     "ingest_file",
+    "order_blocks_xy_cut",
     "parse_page_range",
     "validate_epub",
 ]

@@ -23,7 +23,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.jobs import JobRecord, allocate_output_path, job_store, progress_store
-from backend.cleaner import clean_document
+from backend.cleaner import clean_albanian_document, clean_document
+from backend.cognitive import detect_ollama_status, run_cognitive_pipeline
 from backend.estimator import estimate_batch, get_hardware_telemetry, recommended_workers
 from backend.formats import (
     SUPPORTED_INPUT_EXTENSIONS,
@@ -47,7 +48,7 @@ from backend.updater import check_for_updates, download_and_install_update
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "2.0.0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -124,8 +125,9 @@ def _call_ingest_file(
     cancel_event: Any = None,
     max_pages: int | None = None,
     page_range: str = "",
+    use_vision_boxes: bool = False,
 ) -> DocumentIR:
-    """Invoke `ingest_file` passing optional v1.2.0 keyword args only if supported."""
+    """Invoke `ingest_file` passing optional v1.2/v2.0 keyword args only if supported."""
     params = inspect.signature(ingest_file).parameters
     kwargs: dict[str, Any] = {
         "ocr_callback": ocr_callback,
@@ -137,6 +139,8 @@ def _call_ingest_file(
     cleaned_range = normalize_text(page_range or "").strip()
     if "page_range" in params and cleaned_range:
         kwargs["page_range"] = cleaned_range
+    if "use_vision_boxes" in params and use_vision_boxes:
+        kwargs["use_vision_boxes"] = True
     return ingest_file(path, **kwargs)
 
 
@@ -240,8 +244,14 @@ def _run_conversion_sync(
     ocr_proofread: bool = False,
     page_range: str = "",
     metadata_override_json: str = "",
+    pipeline_mode: str = "fast",
+    figure_mode: str = "appendix",
 ) -> JobRecord:
     t0 = time.perf_counter()
+    pmode = (pipeline_mode or "fast").strip().lower()
+    if pmode not in ("fast", "cognitive"):
+        pmode = "fast"
+    fmode = "inline" if (figure_mode or "appendix").strip().lower() == "inline" else "appendix"
     fmt = output_format.lower().strip().lstrip(".")
     if fmt not in SUPPORTED_OUTPUT_FORMATS:
         raise ValueError(
@@ -306,10 +316,13 @@ def _run_conversion_sync(
             cancel_event=cancel_event,
             max_pages=max_pages if max_pages > 0 else None,
             page_range=page_range,
+            use_vision_boxes=(pmode == "cognitive" and ocr_enabled),
         )
         if cancel_event.is_set():
             raise ConversionCancelled("Conversion cancelled by user.")
 
+        ir.figure_mode = fmode
+        ir.ai_audit.mode = pmode
         ir.metadata.source_filename = normalize_text(original_filename)
         if engines_used:
             ir.metadata.ocr_engine_used = "mlx" if "mlx" in engines_used else engines_used[-1]
@@ -327,13 +340,39 @@ def _run_conversion_sync(
             fallback_pages=ir.clean_stats.ocr_fallback_pages,
         )
 
-        if clean_book_text:
-            ir = _call_clean_document(
-                ir,
-                enable_polish=mlx_polish,
-                albanian_fix=albanian_diacritic_fix,
-                ocr_proofread=ocr_proofread,
+        if pmode == "cognitive":
+            if clean_book_text:
+                ir = _call_clean_document(
+                    ir,
+                    enable_polish=mlx_polish,
+                    albanian_fix=False,
+                    ocr_proofread=False,
+                )
+            progress_store.update(
+                active_run_id,
+                current_page=ir.metadata.page_count or 1,
+                total_pages=ir.metadata.page_count or 1,
+                stage="cognitive",
+                active_engine="cognitive",
+                fallback_pages=ir.clean_stats.ocr_fallback_pages,
             )
+            ir = run_cognitive_pipeline(
+                ir,
+                pdf_path=tmp_in if suffix == ".pdf" else None,
+                enable_mlx_reread=(ocr_enabled and ocr_mode.lower() != "vision"),
+                use_ollama=True,
+                cancel_event=cancel_event,
+            )
+            if clean_book_text and albanian_diacritic_fix:
+                clean_albanian_document(ir, enabled=True)
+        else:
+            if clean_book_text:
+                ir = _call_clean_document(
+                    ir,
+                    enable_polish=mlx_polish,
+                    albanian_fix=albanian_diacritic_fix,
+                    ocr_proofread=ocr_proofread,
+                )
 
         ir.refresh_language()
 
@@ -447,6 +486,15 @@ def _run_conversion_sync(
         epub_validation: dict[str, Any] | None = None
         if fmt == "epub":
             epub_validation = _validate_epub_if_available(out_path)
+            if isinstance(epub_validation, dict):
+                ir.ai_audit.toc_links_verified = int(epub_validation.get("toc_links_verified", 0) or 0)
+                ir.ai_audit.toc_links_total = int(epub_validation.get("toc_links_total", 0) or 0)
+                if epub_validation.get("figures_verified"):
+                    ir.ai_audit.figures_linked = max(
+                        ir.ai_audit.figures_linked, int(epub_validation.get("figures_verified", 0) or 0)
+                    )
+        else:
+            ir.ai_audit.figures_linked = len(ir.figures)
 
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         record = JobRecord(
@@ -465,6 +513,9 @@ def _run_conversion_sync(
             smart_filename=out_path.name,
             cover_preview_data_url=cover_preview_url,
             epub_validation=epub_validation,
+            ai_audit=ir.ai_audit.to_dict(),
+            colophon=ir.colophon.to_dict() if ir.colophon else None,
+            figure_mode=fmode,
             ir=ir,
             preserve_structure=preserve_structure,
             rename_mode=rmode,
@@ -489,6 +540,7 @@ def _run_conversion_sync(
 async def health() -> dict[str, Any]:
     hw = get_hardware_telemetry()
     active_model = model_manager.active_model_id
+    ollama = await anyio.to_thread.run_sync(detect_ollama_status)
     return {
         "status": "ok",
         "version": APP_VERSION,
@@ -502,6 +554,9 @@ async def health() -> dict[str, Any]:
         "vision_available": is_vision_available(),
         "active_model": active_model,
         "model_downloaded": model_manager.is_model_downloaded(active_model),
+        "ollama_available": bool(ollama.get("available", False)),
+        "ollama_model": ollama.get("model"),
+        "ollama_models": ollama.get("models", []),
         "native": os.environ.get("TEXTUAI_NATIVE") == "1",
     }
 
@@ -832,6 +887,8 @@ async def convert_single(
     ocr_proofread: bool = Form(False),
     page_range: str = Form(""),
     metadata_override_json: str = Form(""),
+    pipeline_mode: str = Form("fast"),
+    figure_mode: str = Form("appendix"),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = file.filename or "document.txt"
@@ -858,6 +915,8 @@ async def convert_single(
                 ocr_proofread=ocr_proofread,
                 page_range=page_range,
                 metadata_override_json=metadata_override_json,
+                pipeline_mode=pipeline_mode,
+                figure_mode=figure_mode,
             )
         )
         return record.to_response()

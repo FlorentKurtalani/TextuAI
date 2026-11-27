@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-1.2.0}"
+VERSION="${1:-2.0.0}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="TextuAI v1.2.0: Publisher-grade Albanian diacritic & OCR cleanup, universal Unicode de-hyphenation, Amazon KDP-compliant bi-directional pop-up footnotes & reflowable CSS, built-in Kindle-Ready EPUB3 validator, Book Metadata Editor (Strip / AI Regenerate / Edit), PDF Page Range trimmer, optional OCR Proofreader, and persistent Quick Guide dismissal."
+RELEASE_NOTES="TextuAI v2.0.0: 90/9/1 Cognitive Book Engine with Evidence-Quoted Book Comprehension & Unified Colophon, XY-Cut 2-column layout, selective MLX crop re-read, EditVeto anti-hallucination gate (preserves Albanian Geg dialect & archaic forms), 3-filter Heading Sequence Auditor, 100% hyperlinked TOC, semantic tables, lists, Clickable B&W Figure Appendix, and live AI Audit tab."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then
