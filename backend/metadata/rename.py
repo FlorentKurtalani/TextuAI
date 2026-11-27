@@ -15,7 +15,7 @@ import logging
 import re
 from pathlib import Path
 
-from backend.ir import DocumentIR, normalize_text
+from backend.ir import DocumentIR, detect_language, normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -815,8 +815,12 @@ def format_smart_filename(
     return clean_fallback
 
 
-def make_file_as(author: str) -> str:
-    """Convert an author name to library sort order (`'Ismail Kadare'` -> `'Kadare, Ismail'`)."""
+def format_author_sort(author: str) -> str:
+    """Convert an author name to library sort order (`'Ismail Kadare'` -> `'Kadare, Ismail'`).
+
+    Leaves already-sorted names (`'Kadare, Ismail'`) as-is, handles multi-word names,
+    noble particles, generational suffixes, and empty strings while preserving Albanian ë/ç/Ë/Ç.
+    """
     cleaned = _WS_RE.sub(" ", normalize_text(author)).strip()
     if not cleaned:
         return ""
@@ -843,3 +847,424 @@ def make_file_as(author: str) -> str:
         surname = f"{surname} {suffix}"
     given = " ".join(tokens)
     return normalize_text(f"{surname}, {given}")
+
+
+def make_file_as(author: str) -> str:
+    """Alias for `format_author_sort` (OPF `opf:file-as` compatibility)."""
+    return format_author_sort(author)
+
+
+# ---------------------------------------------------------------------------
+# Full Dublin Core / EPUB3 Book Metadata Extraction & Stripping (v1.2.0)
+# ---------------------------------------------------------------------------
+
+_DIRTY_JUNK_RE = re.compile(
+    r"(?:"
+    r"microsoft\s+(?:word|office|excel|powerpoint)|"
+    r"adobe\s+(?:indesign|acrobat|photoshop|illustrator|distiller|framemaker|pdf)|"
+    r"\bcalibre\b|"
+    r"\bcamscanner\b|"
+    r"quartz\s+pdfcontext|"
+    r"libreoffice|openoffice|google\s+docs|apple\s+pages|"
+    r"abbyy\s+finereader|omnipage|tesseract|pymupdf|mupdf|reportlab|ghostscript|"
+    r"princexml|\bpdftex\b|\bxetex\b|\bluatex\b|"
+    r"^scanned\s+(?:by|with)\b|"
+    r"^untitled(?:\s+\d+)?$"
+    r")",
+    re.IGNORECASE,
+)
+
+_URL_OR_PATH_ONLY_RE = re.compile(
+    r"^(?:https?://\S+|www\.\S+|[A-Za-z]:\\.+|/Users/\S+)$",
+    re.IGNORECASE,
+)
+
+_INLINE_SUBTITLE_SPLIT_RE = re.compile(r"^(.+?)(?:\s*:\s+|\s+[—–]\s+)(.+)$")
+
+_EXPLICIT_PUBLISHER_RE = re.compile(
+    r"^(?:publisher|published\s+by|imprint|botuesi|botuar\s+nga)\s*[:\-–—]?\s+(.+)$",
+    re.IGNORECASE,
+)
+
+_PUBLISHER_KEYWORD_RE = re.compile(
+    r"(?:"
+    r"shtëpia\s+botuese|shtepia\s+botuese|"
+    r"\bbotimet\b|\bbotime\b|"
+    r"\bonufri\b|\btoena\b|\bdudaj\b|\bpegi\b|"
+    r"university\s+press|\bpublishing\b|\bpublishers?\b|\bpublications?\b|"
+    r"\b[eé]ditions?\b|\bpress\b|\binstituti\b|\bakademia\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_PUBLISHER_NOISE_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:copyright\s*)?(?:©|\(c\))\s*(?:\d{4}(?:\s*[-–—]\s*\d{4})?\s*)?|"
+    r"published\s+by\s+|"
+    r"botuar\s+nga\s+|"
+    r"publisher\s*[:\-–—]\s*|"
+    r"botuesi\s*[:\-–—]\s*|"
+    r"imprint\s*[:\-–—]\s*"
+    r")+",
+    re.IGNORECASE,
+)
+
+_PUBLISHER_NOISE_SUFFIX_RE = re.compile(
+    r"(?:"
+    r"\s*[,;—–\-|]*\s*\bIS[BS]N\b.*|"
+    r"\s*[,;—–\-|]*\s*(?:https?://\S+|www\.\S+).*|"
+    r"\s*[,;—–\-|]*\s*(?:all\s+rights\s+reserved|të\s+gjitha\s+të\s+drejtat).*|"
+    r"\s*[,;—–\-]+\s*(?:tiran[ëe]|prishtin[ëe]|shkup|new\s+york|london|paris|berlin|boston|oxford|cambridge)"
+    r"(?:\s*[,;—–\-]?\s*(?:1[89]\d{2}|20\d{2}))?\s*$|"
+    r"(?:\s*[,;—–\-]?\s*(?:1[89]\d{2}|20\d{2}))+\s*$"
+    r")",
+    re.IGNORECASE,
+)
+
+_ISBN_STRIP_RE = re.compile(r"\bIS[BS]N\b[^\n;]*", re.IGNORECASE)
+_YEAR_RE = re.compile(r"(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)")
+_STANDALONE_YEAR_RE = re.compile(r"^\s*(1[89]\d{2}|20\d{2})\s*$")
+_CITY_YEAR_RE = re.compile(
+    r"^[A-ZÀ-ÖØ-ÞËÇ][A-Za-zÀ-ÖØ-öø-ÿËëÇç\s.-]{2,32},?\s+(1[89]\d{2}|20\d{2})\s*$"
+)
+
+_YEAR_CUE_RE = re.compile(
+    r"(?:"
+    r"©|\(c\)|\bcopyright\b|\bpublished\b|\bbotuar\b|\bbotimi\b|\bedition\b|"
+    r"\bshtypur\b|\byear\b|\bviti\b|\bdate\b|\bdata\b|"
+    r"shtëpia\s+botuese|shtepia\s+botuese|\bbotimet\b|\bbotime\b|"
+    r"\bonufri\b|\btoena\b|\bdudaj\b|\bpegi\b|\bpress\b|\bpublishing\b|\bpublishers?\b|"
+    r"\b[eé]ditions?\b|\binstituti\b|\bakademia\b|\btiran[ëe]\b|\bprishtin[ëe]\b|"
+    r"\bnew\s+york\b|\blondon\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_SERIES_RE = re.compile(
+    r"^(?:seria|kolana|series|koleksioni|collection)\s*[:\-–—]\s*(.+)$",
+    re.IGNORECASE,
+)
+
+_VOLUME_SERIES_RE = re.compile(
+    r"(?:\bvëllimi\b|\bvellimi\b|\bvol\.?\s*(?:#\s*)?(?:\d+|[ivxlcdm]+)\b|"
+    r"\bvolume\s*(?:#\s*)?(?:\d+|[ivxlcdm]+)\b|\bbook\s*#\s*\d+\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_dirty_metadata_junk(text: str) -> bool:
+    """Return True if a metadata value looks like scanner/PDF/Calibre software junk or generic filler."""
+    cleaned = _clean_candidate(text)
+    if not cleaned:
+        return True
+    if _DIRTY_JUNK_RE.search(cleaned):
+        return True
+    if _URL_OR_PATH_ONLY_RE.match(cleaned):
+        return True
+    return _is_generic_value(cleaned)
+
+
+def _clean_publisher_candidate(raw: str) -> str:
+    """Strip noisy prefixes/suffixes from a detected publisher string."""
+    s = _WS_RE.sub(" ", normalize_text(raw)).strip()
+    if not s:
+        return ""
+    s = _PUBLISHER_NOISE_PREFIX_RE.sub("", s).strip()
+    s = _PUBLISHER_NOISE_SUFFIX_RE.sub("", s).strip()
+    s = _clean_candidate(s)
+    if not s or len(s) < 2 or len(s) > 90:
+        return ""
+    if _is_dirty_metadata_junk(s):
+        return ""
+    # Reject bare 4-digit years or pure numbers.
+    if _STANDALONE_YEAR_RE.match(s) or s.isdigit():
+        return ""
+    return normalize_text(s)
+
+
+def _is_valid_subtitle_candidate(
+    text: str,
+    *,
+    title: str,
+    author: str,
+) -> bool:
+    """Check whether a short line is a clean book subtitle rather than author/publisher/prose."""
+    cand = _clean_candidate(text)
+    if not cand or len(cand) < 3 or len(cand) > 120:
+        return False
+    words = cand.split()
+    if len(words) > 16:
+        return False
+    if _is_dirty_metadata_junk(cand):
+        return False
+    if title and cand.casefold() == title.casefold():
+        return False
+    if author and cand.casefold() == author.casefold():
+        return False
+    if _BOILERPLATE_HEADING_RE.match(cand) or _STRUCTURAL_SECTION_RE.match(cand):
+        return False
+    if _extract_byline_author(text) or _looks_like_person_name(cand):
+        return False
+    if _STANDALONE_YEAR_RE.match(cand) or _CITY_YEAR_RE.match(cand):
+        return False
+    if _EXPLICIT_PUBLISHER_RE.match(cand) or _PUBLISHER_KEYWORD_RE.search(cand):
+        return False
+    if _EXPLICIT_SERIES_RE.match(cand) or _VOLUME_SERIES_RE.search(cand):
+        return False
+    if re.search(r"(?:©|\(c\)|\bcopyright\b|\bIS[BS]N\b)", cand, re.IGNORECASE):
+        return False
+    # Avoid narrative sentences immediately following a heading.
+    if text.strip().endswith((".", "!", "?")) and len(words) > 9:
+        return False
+    return True
+
+
+def _extract_year_from_text(text: str) -> str:
+    """Extract a clean 4-digit publication year (1800..2099), ignoring ISBNs."""
+    stripped = _ISBN_STRIP_RE.sub(" ", normalize_text(text))
+    match = _YEAR_RE.search(stripped)
+    return match.group(1) if match else ""
+
+
+def extract_full_book_metadata(
+    ir: DocumentIR,
+    source_filename: str = "",
+    use_mlx_fallback: bool = False,
+) -> dict[str, str]:
+    """Extract clean Dublin Core / EPUB3 book metadata from opening pages 1–8 and `ir.metadata`.
+
+    Returns a normalized UTF-8 NFC dict with keys:
+    `title`, `subtitle`, `author`, `author_sort`, `language`, `publisher`, `year`, `series`, `description`.
+    """
+    effective_filename = normalize_text(source_filename or ir.metadata.source_filename or "").strip()
+
+    # Opening pages 1–8, capped at first 60 non-empty blocks.
+    opening_blocks = [
+        b
+        for b in ir.blocks
+        if b.text and b.text.strip() and (b.page is None or b.page <= 8)
+    ][:60]
+
+    opening_lines: list[tuple[int, int | None, str]] = []
+    for idx, blk in enumerate(opening_blocks):
+        for raw_ln in normalize_text(blk.text).splitlines():
+            ln = _WS_RE.sub(" ", raw_ln).strip()
+            if ln:
+                opening_lines.append((idx, blk.page, ln))
+
+    # 1. Author & Title via rock-solid 3-tier pipeline
+    author, title = extract_author_title(
+        ir,
+        source_filename=effective_filename,
+        use_mlx_fallback=use_mlx_fallback,
+    )
+    if author and _is_dirty_metadata_junk(author):
+        author = ""
+    if title and _is_dirty_metadata_junk(title):
+        title = ""
+
+    # 2. Language
+    lang = normalize_text(ir.metadata.language or "").strip().lower()
+    if not lang or _is_dirty_metadata_junk(lang):
+        sample = "\n".join(b.text for b in opening_blocks[:40] if b.text)
+        lang = detect_language(sample) if sample.strip() else "en"
+
+    # 3. Subtitle (existing clean metadata -> adjacent title-page line -> clean ':' / '—' split)
+    subtitle = ""
+    existing_sub = _clean_candidate(ir.metadata.subtitle)
+    if existing_sub and not _is_dirty_metadata_junk(existing_sub):
+        if (not title or existing_sub.casefold() != title.casefold()) and (
+            not author or existing_sub.casefold() != author.casefold()
+        ):
+            subtitle = existing_sub
+
+    if not subtitle and title:
+        # Locate the title block in opening title-page blocks (pages 1–2, first 12 blocks).
+        title_blk_idx: int | None = None
+        title_cf = title.casefold()
+        for idx, blk in enumerate(opening_blocks[:12]):
+            if blk.page is not None and blk.page > 2:
+                break
+            cand_blk = _clean_candidate(blk.text)
+            if cand_blk and (cand_blk.casefold() == title_cf or cand_blk.casefold().startswith(title_cf)):
+                title_blk_idx = idx
+                break
+
+        if title_blk_idx is not None:
+            title_page = opening_blocks[title_blk_idx].page
+            for offset in (1, 2):
+                nxt_idx = title_blk_idx + offset
+                if nxt_idx >= len(opening_blocks):
+                    break
+                nxt = opening_blocks[nxt_idx]
+                if nxt.kind == "hr":
+                    continue
+                if title_page is not None and nxt.page is not None and nxt.page > title_page + 1:
+                    break
+                nxt_raw = normalize_text(nxt.text).strip()
+                if "\n" in nxt_raw and len(nxt_raw.splitlines()) > 2:
+                    break
+                nxt_joined = _WS_RE.sub(" ", nxt_raw).strip()
+                if _is_valid_subtitle_candidate(nxt_joined, title=title, author=author):
+                    # Prefer headings or short title-page lines directly below the title.
+                    if nxt.kind == "heading" or offset == 1:
+                        subtitle = _clean_candidate(nxt_joined)
+                        break
+                # If the immediate next block is already body prose, stop looking.
+                if offset == 1 and len(nxt_joined.split()) > 18:
+                    break
+
+    if not subtitle and title:
+        m_sub = _INLINE_SUBTITLE_SPLIT_RE.match(title)
+        if m_sub:
+            left = _clean_candidate(m_sub.group(1))
+            right = _clean_candidate(m_sub.group(2))
+            if (
+                len(left) >= 3
+                and not _STRUCTURAL_SECTION_RE.match(left)
+                and _is_valid_subtitle_candidate(right, title=left, author=author)
+            ):
+                title = left
+                subtitle = right
+
+    # 4. Publisher
+    publisher = _clean_publisher_candidate(ir.metadata.publisher)
+    if not publisher:
+        # Pass 4a: Explicit publisher labels
+        for _, _, line in opening_lines:
+            if len(line) > 160:
+                continue
+            m_pub = _EXPLICIT_PUBLISHER_RE.match(line)
+            if m_pub:
+                cand = _clean_publisher_candidate(m_pub.group(1))
+                if cand:
+                    publisher = cand
+                    break
+
+    if not publisher:
+        # Pass 4b: Known Albanian/English publisher keywords on short/colophon lines
+        for _, _, line in opening_lines:
+            if len(line) > 140 or len(line.split()) > 16:
+                continue
+            if _PUBLISHER_KEYWORD_RE.search(line):
+                # Avoid grabbing the book title itself if it happens to contain a keyword (e.g. "University Press" vs title).
+                if title and _clean_candidate(line).casefold() == title.casefold():
+                    continue
+                cand = _clean_publisher_candidate(line)
+                if cand and (not title or cand.casefold() != title.casefold()):
+                    publisher = cand
+                    break
+
+    # 5. Publication Year (1800..2099)
+    year = _extract_year_from_text(ir.metadata.year) if ir.metadata.year else ""
+    if not year:
+        # Pass 5a: Copyright / publisher / colophon cue lines
+        for _, _, line in opening_lines:
+            if len(line) > 220:
+                continue
+            if _YEAR_CUE_RE.search(line):
+                found = _extract_year_from_text(line)
+                if found:
+                    year = found
+                    break
+    if not year:
+        # Pass 5b: Standalone year or "City, YYYY" on opening title/copyright pages (1–4)
+        for _, page, line in opening_lines:
+            if page is not None and page > 4:
+                continue
+            m_standalone = _STANDALONE_YEAR_RE.match(line)
+            if m_standalone:
+                year = m_standalone.group(1)
+                break
+            m_city = _CITY_YEAR_RE.match(line)
+            if m_city:
+                year = m_city.group(1)
+                break
+
+    # 6. Series
+    series = ""
+    existing_series = _clean_candidate(ir.metadata.series)
+    if existing_series and not _is_dirty_metadata_junk(existing_series):
+        series = existing_series
+
+    if not series:
+        # Pass 6a: Explicit Seria / Kolana / Series labels
+        for _, _, line in opening_lines:
+            if len(line) > 120:
+                continue
+            m_ser = _EXPLICIT_SERIES_RE.match(line)
+            if m_ser:
+                cand = _clean_candidate(m_ser.group(1))
+                if cand and len(cand) <= 90 and not _is_dirty_metadata_junk(cand):
+                    series = cand
+                    break
+
+    if not series:
+        # Pass 6b: Volume / Book # indicators on short metadata lines
+        for _, _, line in opening_lines:
+            if len(line) > 90 or len(line.split()) > 12:
+                continue
+            if _VOLUME_SERIES_RE.search(line):
+                cand = _clean_candidate(line)
+                if (
+                    cand
+                    and not _is_dirty_metadata_junk(cand)
+                    and not _BOILERPLATE_HEADING_RE.match(cand)
+                    and (not title or cand.casefold() != title.casefold())
+                ):
+                    series = cand
+                    break
+
+    # 7. Author Sort ("Ismail Kadare" -> "Kadare, Ismail")
+    raw_sort = _WS_RE.sub(" ", normalize_text(ir.metadata.author_sort or "")).strip()
+    if raw_sort and not _is_dirty_metadata_junk(raw_sort):
+        if not author:
+            author_sort = raw_sort
+        else:
+            # Keep existing author_sort only if it matches the detected author tokens.
+            sort_tokens = {t.casefold().strip(",") for t in raw_sort.split() if t.strip(",")}
+            auth_tokens = {t.casefold().strip(",") for t in author.split() if t.strip(",")}
+            author_sort = raw_sort if sort_tokens == auth_tokens else format_author_sort(author)
+    else:
+        author_sort = format_author_sort(author)
+
+    # 8. Description (keep clean existing description only; never invent spam)
+    raw_desc = normalize_text(ir.metadata.description or "").strip()
+    description = ""
+    if raw_desc and not _is_dirty_metadata_junk(raw_desc):
+        description = re.sub(r"[ \t]+", " ", raw_desc).strip()
+
+    return {
+        "title": normalize_text(title),
+        "subtitle": normalize_text(subtitle),
+        "author": normalize_text(author),
+        "author_sort": normalize_text(author_sort),
+        "language": normalize_text(lang or "en"),
+        "publisher": normalize_text(publisher),
+        "year": normalize_text(year),
+        "series": normalize_text(series),
+        "description": normalize_text(description),
+    }
+
+
+def strip_book_metadata(ir: DocumentIR) -> dict[str, str]:
+    """Clear all editable Dublin Core fields on `ir.metadata`, preserving technical fields."""
+    ir.metadata.title = ""
+    ir.metadata.subtitle = ""
+    ir.metadata.author = ""
+    ir.metadata.author_sort = ""
+    ir.metadata.publisher = ""
+    ir.metadata.year = ""
+    ir.metadata.series = ""
+    ir.metadata.description = ""
+    return {
+        "title": "",
+        "subtitle": "",
+        "author": "",
+        "author_sort": "",
+        "language": normalize_text(ir.metadata.language or ""),
+        "publisher": "",
+        "year": "",
+        "series": "",
+        "description": "",
+    }

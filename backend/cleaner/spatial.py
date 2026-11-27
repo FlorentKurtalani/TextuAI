@@ -3,22 +3,47 @@
 Implements TextuAI's Kindle-Grade Reflowable Book & Footnote Pipeline:
 1. Removes standalone Arabic and Roman page numbers.
 2. Removes repeating running headers and footers via top/bottom margin band + frequency filter.
-3. Detects and isolates bottom-of-page footnotes (separator rules, smaller typography, leading
-   markers) out of the main reading flow BEFORE paragraph stitching, linking inline markers
-   to canonical `[^n]` references.
-4. Strips PDF fixed-layout hard line wraps and cross-line hyphenation splits (Albanian ë/ç/Ë/Ç
-   & English aware) for zero-margin reflow.
-5. Stitches sentences and hyphenated words seamlessly across page boundaries.
+3. Deduplicates accidental consecutive duplicate/near-duplicate OCR lines & blocks.
+4. Detects and isolates bottom-of-page & embedded OCR footnotes (separator rules, smaller
+   typography, European `¹)`/`²)` and standard markers) out of the main reading flow BEFORE
+   paragraph stitching, linking inline markers to canonical `[^n]` references.
+5. Strips PDF fixed-layout hard line wraps and universal Unicode right/left-margin & inline
+   hyphenation splits (Albanian ë/ç/Ë/Ç & English aware, including doubled-consonant OCR
+   splits like `ban–\\nnorë` -> `banorë`) for zero-margin reflow.
+6. Runs an editorial structure pass promoting standalone Albanian/English chapter & section
+   headers (`KREU I`, `KAPITULLI 1`, `PJESA E PARË`, `CHAPTER 1`, `PART ONE`, standalone
+   Roman numerals, centered short title-case headers) to semantic H1/H2/H3 headings.
+7. Stitches sentences and hyphenated words seamlessly across page boundaries.
+8. Runs Albanian/bilingual punctuation spacing & auto-detected diacritic normalization.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import replace
 
-from backend.ir import DocumentIR, Footnote, TextBlock, normalize_text
+from backend.cleaner.albanian import (
+    UNIVERSAL_DASH_CLASS,
+    clean_albanian_document,
+    deduplicate_adjacent_blocks,
+    deduplicate_ocr_lines,
+    dehyphenate_text,
+    is_albanian_text,
+    should_dedup_boundary_consonant,
+)
+from backend.cleaner.footnotes import (
+    _estimate_surviving_body_median,
+    _link_inline_marker_in_page,
+    _parse_footnote_entries,
+    _unwrap_plain_text,
+    extract_and_link_footnotes,
+)
+from backend.ir import DocumentIR, TextBlock, normalize_text
+
+# Backward-compatible alias for callers importing `_extract_and_link_footnotes` from spatial.
+_extract_and_link_footnotes = extract_and_link_footnotes
 
 # Block kinds that must never be soft-wrap joined or merged into neighbors.
 PROTECTED_KINDS: frozenset[str] = frozenset(
@@ -50,29 +75,20 @@ SCREENPLAY_KINDS: frozenset[str] = frozenset(
 # Terminal punctuation indicating the end of a complete sentence/clause.
 _TERMINAL_PUNCT: frozenset[str] = frozenset({".", "!", "?", ":", "»", '"', "”", "…"})
 
-# Letter character classes with full Albanian (ë, ç, Ë, Ç) and Latin diacritics.
-_LETTER = r"A-Za-zÀ-ÖØ-öø-ÿËëÇç"
-_LOWER = r"a-zà-öø-ÿëç"
-_UPPER = r"A-ZÀ-ÖØ-ÞËÇ"
-_HYPHEN = r"[-\u00ad\u2010\u2011]"
+# Letter character classes with full Albanian (ë, ç, Ë, Ç) and Latin Extended diacritics.
+_LETTER = r"A-Za-zÀ-ÖØ-öø-ÿ\u0100-\u024f\u1e00-\u1eff"
+_LOWER = r"a-zà-öø-ÿ\u0101-\u024f\u1e01-\u1eff"
+_UPPER = r"A-ZÀ-ÖØ-Þ\u0100-\u024e\u1e00-\u1efe"
 
-# Intra-block hyphenation patterns.
-_INTRA_HYPHEN_LOWER_RE = re.compile(
-    rf"([{_LETTER}]{{2,}}){_HYPHEN}[ \t]*\n[ \t]*([{_LOWER}]{{2,}})"
-)
-_INTRA_SOFT_HYPHEN_RE = re.compile(
-    rf"([{_LETTER}]+)\u00ad[ \t]*\n[ \t]*([{_LOWER}]+)"
-)
-_INTRA_HYPHEN_UPPER_RE = re.compile(
-    rf"([{_LETTER}]{{2,}})-[ \t]*\n[ \t]*([{_UPPER}][{_LOWER}]+)"
-)
-
-# Cross-block boundary hyphenation patterns.
-_END_HYPHEN_RE = re.compile(rf"([{_LETTER}]{{2,}})({_HYPHEN})$")
+# Cross-block boundary hyphenation patterns (universal Unicode dashes).
+_END_HYPHEN_RE = re.compile(rf"([{_LETTER}]{{2,}})({UNIVERSAL_DASH_CLASS})$")
 _END_SOFT_HYPHEN_RE = re.compile(rf"([{_LETTER}]+)\u00ad$")
+_END_LETTERS_RE = re.compile(rf"([{_LETTER}]{{2,}})$")
 _START_LOWER_WORD_RE = re.compile(rf"^([{_LOWER}]{{2,}})")
 _START_LOWER_ANY_RE = re.compile(rf"^([{_LOWER}])")
 _START_UPPER_COMPOUND_RE = re.compile(rf"^([{_UPPER}][{_LOWER}]+)")
+_START_LEFT_HYPHEN_LOWER_RE = re.compile(rf"^{UNIVERSAL_DASH_CLASS}([{_LOWER}]{{2,}})")
+_DIALOGUE_OR_BULLET_START_RE = re.compile(r"^[—–\-•]\s+")
 
 # Standalone page-number matchers (non-empty Roman numerals 1..399 via lookahead).
 _ROMAN_NUMERAL_CORE = r"(?=[ivxlc])(?:c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
@@ -101,19 +117,65 @@ _EDGE_ROMAN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Footnote marker detection & superscript translation tables.
-_SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-_ASCII_TO_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
-_FOOTNOTE_LINE_START_RE = re.compile(
-    r"^(?:"
-    r"(?P<sup>[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})\s+"
-    r"|\[\^?(?P<brack>\d{1,3}|[*†‡§])\]:?\s+"
-    r"|(?P<num>\d{1,3})[.)]\s+"
-    r"|(?P<sym>[*†‡§])\s+"
-    r")(?P<body>.+)$"
+# Editorial Structure Pass heading detectors.
+_ORDINAL_SQ = r"(?:I|E)\s+(?:PARË|DYTË|TRETË|KATËRT|PESTË|GJASHTË|SHTATË|TETË|NËNTË|DHJETË)"
+_ORDINAL_EN = r"(?:ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|ELEVEN|TWELVE|FIRST|SECOND|THIRD)"
+_H1_PREFIX_RE = re.compile(
+    rf"^(?:"
+    rf"(?:KREU|KAPITULLI|PJESA|LIBRI|SEKSIONI)\s+(?:{_ORDINAL_SQ}|[IVXLCDM]+|\d{{1,3}})"
+    rf"|(?:CHAPTER|PART|BOOK|SECTION)\s+(?:{_ORDINAL_EN}|[IVXLCDM]+|\d{{1,3}})"
+    rf")(?:\s*[:.\-—–]\s*.+)?$",
+    re.IGNORECASE,
 )
-_FOOTNOTE_BARE_NUM_RE = re.compile(r"^(?P<num>\d{1,3})\s+(?P<body>\S.+)$")
-_FOOTNOTE_RULE_TEXT_RE = re.compile(r"^[_—–\-─━]{4,}$")
+_H1_STANDALONE_RE = re.compile(
+    r"^(?:"
+    r"PARATHËNIE|PARATHËNIA|HYRJE|HYRJA|PASFJALË|PËRFUNDIM|PËRFUNDIME|BIBLIOGRAFIA|"
+    r"SHËNIM\s+I\s+AUTORIT|PROLOGU|EPILOGU|"
+    r"PREFACE|FOREWORD|INTRODUCTION|PROLOGUE|EPILOGUE|CONCLUSION|AFTERWORD|"
+    r"APPENDIX|BIBLIOGRAPHY|REFERENCES"
+    r")(?:\s*[—–\-:]\s*.+)?$",
+    re.IGNORECASE,
+)
+_STANDALONE_UPPER_ROMAN_RE = re.compile(
+    r"^(?=[IVXLCDM]+$)(?:X{0,3})(?:IX|IV|V?I{0,3})$"
+)
+_NUMBERED_SUBHEADING_RE = re.compile(
+    rf"^(?P<num>\d{{1,2}}(?:\.\d{{1,2}}){{1,2}})\s+[{_UPPER}].{{1,80}}$"
+)
+_HEADING_FORBIDDEN_END_RE = re.compile(r"[.,;!?…]$")
+_FN_MARKER_RE = re.compile(r"\[\^[A-Za-z0-9_-]+\]")
+_TITLE_MINOR_WORDS: frozenset[str] = frozenset(
+    {
+        "e",
+        "i",
+        "të",
+        "së",
+        "në",
+        "me",
+        "për",
+        "nga",
+        "dhe",
+        "ose",
+        "pa",
+        "mbi",
+        "nën",
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "by",
+        "with",
+        "from",
+        "as",
+    }
+)
 
 
 def _clean_spaces(text: str) -> str:
@@ -175,256 +237,12 @@ def _normalize_margin_key(text: str) -> str:
     return normalize_text(s)
 
 
-def _estimate_surviving_body_median(blocks: list[TextBlock]) -> float:
-    """Compute character-weighted median font size of surviving digital paragraph blocks."""
-    weights: Counter[float] = Counter()
-    for blk in blocks:
-        if blk.kind != "paragraph" or blk.is_ocr or blk.font_size is None:
-            continue
-        txt = blk.text.strip()
-        if not txt:
-            continue
-        rounded = round(blk.font_size * 2.0) / 2.0
-        weights[rounded] += len(txt)
-
-    if not weights:
-        return 0.0
-    total = sum(weights.values())
-    mid = total / 2.0
-    acc = 0.0
-    for sz, cnt in sorted(weights.items()):
-        acc += cnt
-        if acc >= mid:
-            return sz
-    return weights.most_common(1)[0][0]
-
-
-def _unwrap_plain_text(text: str) -> str:
-    """De-hyphenate and unwrap soft line breaks inside a footnote body."""
-    cleaned = _clean_spaces(text)
-    if "\n" not in cleaned:
-        return normalize_text(re.sub(r"[ \t]{2,}", " ", cleaned).strip())
-    cleaned = _INTRA_HYPHEN_LOWER_RE.sub(r"\1\2", cleaned)
-    cleaned = _INTRA_SOFT_HYPHEN_RE.sub(r"\1\2", cleaned)
-    cleaned = _INTRA_HYPHEN_UPPER_RE.sub(r"\1-\2", cleaned)
-    cleaned = re.sub(r"[ \t]*\n[ \t]*", " ", cleaned)
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
-    return normalize_text(cleaned)
-
-
-def _parse_footnote_entries(
-    fn_blocks: list[TextBlock],
+def _dehyphenate_and_unwrap_block(
+    blk: TextBlock,
     *,
-    allow_bare_number: bool,
-) -> list[tuple[str, str]]:
-    """Split one or more footnote blocks into `(marker, body_text)` tuples."""
-    entries: list[tuple[str, list[str]]] = []
-
-    for blk in fn_blocks:
-        raw = _clean_spaces(blk.text).strip()
-        if not raw or _FOOTNOTE_RULE_TEXT_RE.match(raw):
-            continue
-        for raw_line in raw.splitlines():
-            line = raw_line.strip()
-            if not line or _FOOTNOTE_RULE_TEXT_RE.match(line):
-                continue
-
-            m = _FOOTNOTE_LINE_START_RE.match(line)
-            if m:
-                raw_marker = (
-                    m.group("sup")
-                    or m.group("brack")
-                    or m.group("num")
-                    or m.group("sym")
-                    or ""
-                )
-                marker = raw_marker.translate(_SUP_TO_ASCII).strip()
-                entries.append((marker, [m.group("body").strip()]))
-                continue
-
-            if allow_bare_number:
-                m_bare = _FOOTNOTE_BARE_NUM_RE.match(line)
-                if m_bare:
-                    entries.append((m_bare.group("num").strip(), [m_bare.group("body").strip()]))
-                    continue
-
-            if entries:
-                entries[-1][1].append(line)
-            else:
-                # Unmarked footnote text below an explicit separator rule.
-                entries.append(("", [line]))
-
-    result: list[tuple[str, str]] = []
-    for marker, lines in entries:
-        body = _unwrap_plain_text("\n".join(lines))
-        if body:
-            result.append((marker, body))
-    return result
-
-
-def _link_inline_marker_in_page(
-    page_blocks: list[TextBlock],
-    orig_marker: str,
-    global_id: str,
-) -> bool:
-    """Replace the matching inline footnote marker on a page with canonical `[^global_id]`."""
-    if not orig_marker:
-        return False
-
-    canonical = f"[^{global_id}]"
-    patterns: list[re.Pattern[str]] = []
-
-    if orig_marker.isdigit():
-        sup_seq = orig_marker.translate(_ASCII_TO_SUP)
-        # 1. Unicode superscript digits (e.g., `shqiptare¹` or `prose.¹`)
-        patterns.append(
-            re.compile(rf"(?<![⁰¹²³⁴⁵⁶⁷⁸⁹]){re.escape(sup_seq)}(?![⁰¹²³⁴⁵⁶⁷⁸⁹])")
-        )
-        # 2. Bracketed reference `[1]` or `[^1]`
-        patterns.append(re.compile(rf"\[\^?{re.escape(orig_marker)}\]"))
-        # 3. Caret notation `^1`
-        patterns.append(re.compile(rf"(?<!\[)\^{re.escape(orig_marker)}\b"))
-    else:
-        esc = re.escape(orig_marker)
-        patterns.append(re.compile(rf"\[\^?{esc}\]"))
-        patterns.append(re.compile(rf"(?<=[{_LETTER}.,;:!?»”\")\]]){esc}"))
-
-    for pat in patterns:
-        for blk in page_blocks:
-            if blk.kind in {"code", "hr"} or not blk.text:
-                continue
-            new_text, count = pat.subn(canonical, blk.text, count=1)
-            if count > 0:
-                blk.text = normalize_text(new_text)
-                return True
-    return False
-
-
-def _extract_and_link_footnotes(
-    blocks: list[TextBlock],
-    page_separator_ys: dict[int, list[float]],
-    starting_id: int = 1,
-) -> tuple[list[TextBlock], list[Footnote]]:
-    """Detect bottom-of-page footnotes, isolate them from body flow, and link inline markers."""
-    if not blocks:
-        return blocks, []
-
-    body_median = _estimate_surviving_body_median(blocks)
-
-    # Group block indices by page while preserving original order.
-    page_indices: dict[int, list[int]] = defaultdict(list)
-    for idx, blk in enumerate(blocks):
-        if blk.page is not None:
-            page_indices[blk.page].append(idx)
-
-    footnote_block_indices: set[int] = set()
-    extracted: list[Footnote] = []
-    next_fn_id = starting_id
-
-    for page_num in sorted(page_indices.keys()):
-        idxs = page_indices[page_num]
-        sep_ys = page_separator_ys.get(page_num, [])
-        # Use the lowest separator rule in the lower half of the page if multiple exist.
-        sep_y = max(sep_ys) if sep_ys else None
-
-        # Scan from the bottom of the page upward to capture contiguous bottom footnotes.
-        page_fn_idxs: list[int] = []
-        found_fn_below = False
-
-        for idx in reversed(idxs):
-            blk = blocks[idx]
-            if blk.kind in PROTECTED_KINDS:
-                if found_fn_below:
-                    break
-                continue
-
-            txt = _clean_spaces(blk.text).strip()
-            if not txt:
-                continue
-
-            # Text-only horizontal rule line (e.g. `_______`) immediately above footnotes.
-            if _FOOTNOTE_RULE_TEXT_RE.match(txt):
-                if found_fn_below:
-                    footnote_block_indices.add(idx)
-                    break
-                continue
-
-            has_bbox = blk.bbox is not None and bool(blk.page_height and blk.page_height > 0)
-            y0 = blk.bbox[1] if (has_bbox and blk.bbox is not None) else 0.0
-            ph = blk.page_height or 0.0
-            in_lower_half = has_bbox and (y0 >= 0.52 * ph)
-            in_lower_band = has_bbox and (y0 >= 0.65 * ph)
-
-            below_sep = bool(sep_y is not None and has_bbox and y0 >= sep_y - 4.0)
-            smaller_font = bool(
-                blk.font_size is not None
-                and body_median > 0
-                and blk.font_size <= body_median * 0.90
-            )
-            first_line = txt.splitlines()[0].strip()
-            has_lead_marker = bool(_FOOTNOTE_LINE_START_RE.match(first_line))
-            has_bare_marker = bool(_FOOTNOTE_BARE_NUM_RE.match(first_line))
-
-            is_footnote = False
-            if below_sep:
-                is_footnote = True
-            elif in_lower_band and smaller_font and (has_lead_marker or has_bare_marker or found_fn_below):
-                is_footnote = True
-            elif in_lower_half and smaller_font and (has_lead_marker or found_fn_below):
-                is_footnote = True
-            elif in_lower_band and has_lead_marker and len(txt) <= 500:
-                is_footnote = True
-            elif not has_bbox and has_lead_marker and len(txt) <= 500 and idx == idxs[-1]:
-                # OCR / bbox-less page with explicit footnote marker at the very bottom.
-                is_footnote = True
-
-            if is_footnote:
-                page_fn_idxs.append(idx)
-                footnote_block_indices.add(idx)
-                found_fn_below = True
-            elif found_fn_below:
-                # Reached main body text above the footnote area.
-                break
-
-        if not page_fn_idxs:
-            continue
-
-        page_fn_idxs.reverse()
-        fn_blocks = [blocks[i] for i in page_fn_idxs]
-        allow_bare = bool(
-            sep_y is not None
-            or any(
-                b.font_size is not None and body_median > 0 and b.font_size <= body_median * 0.90
-                for b in fn_blocks
-            )
-        )
-        parsed_entries = _parse_footnote_entries(fn_blocks, allow_bare_number=allow_bare)
-
-        # Surviving body blocks on this same page for inline reference linking.
-        page_body_blocks = [
-            blocks[i] for i in idxs if i not in footnote_block_indices
-        ]
-
-        for orig_marker, fn_body in parsed_entries:
-            fid = str(next_fn_id)
-            next_fn_id += 1
-            marker_label = orig_marker or fid
-            _link_inline_marker_in_page(page_body_blocks, orig_marker, fid)
-            extracted.append(
-                Footnote(
-                    id=fid,
-                    marker=marker_label,
-                    text=fn_body,
-                    page=page_num,
-                )
-            )
-
-    surviving = [blk for idx, blk in enumerate(blocks) if idx not in footnote_block_indices]
-    return surviving, extracted
-
-
-def _dehyphenate_and_unwrap_block(blk: TextBlock) -> tuple[str, int, int]:
-    """Repair intra-block hyphenation and soft-wrapped lines for a paragraph block.
+    is_albanian: bool = False,
+) -> tuple[str, int, int]:
+    """Repair intra-block universal hyphenation and soft-wrapped lines for a paragraph block.
 
     Returns ``(new_text, hyphens_joined, paragraphs_repaired)``.
     """
@@ -432,32 +250,109 @@ def _dehyphenate_and_unwrap_block(blk: TextBlock) -> tuple[str, int, int]:
     if blk.kind != "paragraph":
         return normalize_text(blk.text), 0, 0
 
-    hyphens_joined = 0
+    had_newline = "\n" in text
+    text, hyphens_joined = dehyphenate_text(text, is_albanian=is_albanian)
     repaired = 0
 
-    if "\n" not in text:
-        return normalize_text(text), 0, 0
-
-    # 1. Join cross-line hyphenated words with lowercase continuation (Albanian & English).
-    text, n_lower = _INTRA_HYPHEN_LOWER_RE.subn(r"\1\2", text)
-    hyphens_joined += n_lower
-
-    # 2. Join any remaining Unicode soft hyphens (\u00ad) across line breaks.
-    text, n_soft = _INTRA_SOFT_HYPHEN_RE.subn(r"\1\2", text)
-    hyphens_joined += n_soft
-
-    # 3. Preserve intentional hyphenated proper compounds (e.g., Shqipëri-\nKosovë).
-    text, n_upper = _INTRA_HYPHEN_UPPER_RE.subn(r"\1-\2", text)
-
-    # 4. Join remaining intra-paragraph soft wraps into single spaces for zero-margin reflow.
+    # Join remaining intra-paragraph soft wraps into single spaces for zero-margin reflow.
     if "\n" in text:
         text = re.sub(r"[ \t]*\n[ \t]*", " ", text)
         repaired = 1
-    elif n_lower > 0 or n_soft > 0 or n_upper > 0:
+    elif had_newline or hyphens_joined > 0:
         repaired = 1
 
     text = re.sub(r"[ \t]{2,}", " ", text).strip()
     return normalize_text(text), hyphens_joined, repaired
+
+
+def _is_title_case_line(text: str) -> bool:
+    """Return True if a short line is ALL-CAPS or clean Title Case."""
+    words = [w.strip("()[]\"“”«»„:,—–-") for w in text.split()]
+    alpha_words = [w for w in words if any(ch.isalpha() for ch in w)]
+    if not alpha_words:
+        return False
+
+    alpha_chars = [ch for ch in text if ch.isalpha()]
+    if len(alpha_chars) >= 3 and text == text.upper():
+        return True
+
+    # First word must start uppercase.
+    if not alpha_words[0][0].isupper():
+        return False
+
+    significant = [
+        w for idx, w in enumerate(alpha_words)
+        if idx == 0 or w.lower() not in _TITLE_MINOR_WORDS
+    ]
+    if not significant:
+        return False
+    upper_count = sum(1 for w in significant if w[0].isupper())
+    return upper_count == len(significant)
+
+
+def _classify_editorial_heading(blk: TextBlock) -> int:
+    """Return semantic heading level (1, 2, or 3) if ``blk`` is an editorial header, else 0."""
+    if blk.kind != "paragraph":
+        return 0
+
+    txt = _clean_spaces(blk.text).strip()
+    if not txt or "\n" in txt or len(txt) > 95:
+        return 0
+    if _HEADING_FORBIDDEN_END_RE.search(txt) or _FN_MARKER_RE.search(txt):
+        return 0
+
+    words = txt.split()
+    if len(words) > 14:
+        return 0
+
+    # 1. Explicit Albanian / English chapter, part, or major front/back-matter heading -> H1.
+    if _H1_PREFIX_RE.match(txt):
+        return 1
+    if len(words) <= 6 and _H1_STANDALONE_RE.match(txt):
+        # Require uppercase or capitalized start (avoid accidental lowercase fragment).
+        if txt[0].isupper():
+            return 1
+
+    # 2. Standalone uppercase Roman numeral (`I`, `II`, `III`, `IV`, ... `XXXIX`) -> H2.
+    if _STANDALONE_UPPER_ROMAN_RE.match(txt) and len(txt) <= 7:
+        return 2
+
+    # 3. Numbered subsection (`1.1 Title` -> H2, `1.1.1 Title` -> H3).
+    m_sub = _NUMBERED_SUBHEADING_RE.match(txt)
+    if m_sub:
+        dot_count = m_sub.group("num").count(".")
+        return 3 if dot_count >= 2 else 2
+
+    # 4. Centered short title-case / ALL-CAPS line without terminal period -> H2.
+    if (
+        blk.bbox is not None
+        and blk.page_width is not None
+        and blk.page_width > 0
+        and 3 <= len(txt) <= 80
+        and len(words) <= 10
+        and not txt.endswith(":")
+    ):
+        x0, _, x1, _ = blk.bbox
+        bw = x1 - x0
+        cx = (x0 + x1) / 2.0
+        px = blk.page_width / 2.0
+        if 0 < bw <= 0.72 * blk.page_width and abs(cx - px) <= 0.08 * blk.page_width:
+            if _is_title_case_line(txt):
+                return 2
+
+    return 0
+
+
+def _promote_editorial_headings(blocks: list[TextBlock]) -> list[TextBlock]:
+    """Promote unclassified standalone editorial chapter/section headers to semantic headings."""
+    out: list[TextBlock] = []
+    for blk in blocks:
+        lvl = _classify_editorial_heading(blk)
+        if lvl > 0:
+            out.append(replace(blk, kind="heading", level=lvl))
+        else:
+            out.append(blk)
+    return out
 
 
 def _ends_with_terminal_punct(text: str) -> bool:
@@ -512,6 +407,8 @@ def _should_merge_same_page_lines(
 
 def _merge_consecutive_body_blocks(
     blocks: list[TextBlock],
+    *,
+    is_albanian: bool = False,
 ) -> tuple[list[TextBlock], int, int, int]:
     """Repair hyphen splits and broken sentences across consecutive paragraph blocks & page breaks.
 
@@ -557,11 +454,17 @@ def _merge_consecutive_body_blocks(
             last_bboxes.append(blk.bbox)
             continue
 
-        # Case 1: Cross-block hyphenated word with lowercase continuation.
+        # Case 1: Cross-block right-margin universal dash with lowercase continuation.
         m_end = _END_HYPHEN_RE.search(prev_txt)
         m_start_lower = _START_LOWER_WORD_RE.match(curr_txt)
         if m_end and m_start_lower:
-            joined = normalize_text(prev_txt[:-1] + curr_txt)
+            prefix = m_end.group(1)
+            suffix = m_start_lower.group(1)
+            block_sq = is_albanian or is_albanian_text(prev_txt + " " + curr_txt)
+            if should_dedup_boundary_consonant(prefix, suffix, is_albanian=block_sq):
+                joined = normalize_text(prev_txt[:-1] + curr_txt[1:])
+            else:
+                joined = normalize_text(prev_txt[:-1] + curr_txt)
             merged[-1] = replace(prev, text=joined, page=blk.page)
             last_bboxes[-1] = blk.bbox
             hyphens_joined += 1
@@ -592,6 +495,32 @@ def _merge_consecutive_body_blocks(
                 cross_page_joins += 1
             continue
 
+        # Case 1d: Cross-block left-margin dash on continuation (`ban` / `-orë` or `–orë`).
+        m_end_letters = _END_LETTERS_RE.search(prev_txt)
+        m_left_dash = _START_LEFT_HYPHEN_LOWER_RE.match(curr_txt)
+        if m_end_letters and m_left_dash:
+            prefix = m_end_letters.group(1)
+            suffix = m_left_dash.group(1)
+            block_sq = is_albanian or is_albanian_text(prev_txt + " " + curr_txt)
+            remainder = curr_txt[1:]
+            if should_dedup_boundary_consonant(prefix, suffix, is_albanian=block_sq):
+                joined = normalize_text(prev_txt + remainder[1:])
+            else:
+                joined = normalize_text(prev_txt + remainder)
+            merged[-1] = replace(prev, text=joined, page=blk.page)
+            last_bboxes[-1] = blk.bbox
+            hyphens_joined += 1
+            paragraphs_repaired += 1
+            if is_cross_page:
+                cross_page_joins += 1
+            continue
+
+        # Never merge a dialogue line or list bullet (`— Mirëdita`, `– Po`, `- Item`) into previous block.
+        if _DIALOGUE_OR_BULLET_START_RE.match(curr_txt):
+            merged.append(blk)
+            last_bboxes.append(blk.bbox)
+            continue
+
         # Case 2: Broken sentence — prior lacks terminal punct and next starts lowercase
         # OR crosses a page boundary mid-sentence (including capitalized proper nouns).
         if not _ends_with_terminal_punct(prev_txt) and (
@@ -619,7 +548,7 @@ def _merge_consecutive_body_blocks(
     return merged, hyphens_joined, paragraphs_repaired, cross_page_joins
 
 
-def clean_document_spatial(ir: DocumentIR) -> DocumentIR:
+def clean_document_spatial(ir: DocumentIR, *, albanian_fix: bool = True) -> DocumentIR:
     """Run Pass 1 deterministic spatial + frequency book cleaning & reflow on ``ir``.
 
     Snapshots ``ir.raw_markdown`` BEFORE any mutation so Before/After diffs
@@ -734,25 +663,49 @@ def clean_document_spatial(ir: DocumentIR) -> DocumentIR:
         blk for idx, blk in enumerate(working) if idx not in removed_indices
     ]
 
+    # Pre-detect Albanian context (including OCR-corrupted `è/é/ê/ẽ` Albanian).
+    sample_text = "\n".join(b.text for b in surviving[:100] if b.kind not in {"code", "hr"} and b.text)
+    doc_is_albanian = is_albanian_text(sample_text, ir.metadata.language)
+
     # ------------------------------------------------------------------
-    # Step 3: Isolate bottom-of-page footnotes BEFORE paragraph stitching.
+    # Step 2.5: Deduplicate consecutive OCR lines & blocks BEFORE footnote extraction
+    #           (removes repeated lines immediately above footnote blocks cleanly).
     # ------------------------------------------------------------------
-    surviving, extracted_footnotes = _extract_and_link_footnotes(
+    deduped_surviving: list[TextBlock] = []
+    pre_dups = 0
+    for blk in surviving:
+        if blk.kind in PROTECTED_KINDS:
+            deduped_surviving.append(blk)
+            continue
+        new_txt, n_dup = deduplicate_ocr_lines(blk.text)
+        pre_dups += n_dup
+        deduped_surviving.append(replace(blk, text=new_txt))
+    surviving, block_dups = deduplicate_adjacent_blocks(deduped_surviving)
+    ir.clean_stats.duplicate_lines_removed += pre_dups + block_dups
+
+    # ------------------------------------------------------------------
+    # Step 3: Isolate bottom-of-page & embedded footnotes BEFORE paragraph stitching.
+    # ------------------------------------------------------------------
+    surviving, extracted_footnotes = extract_and_link_footnotes(
         surviving,
         ir.page_separator_ys,
         starting_id=len(ir.footnotes) + 1,
+        is_albanian=doc_is_albanian,
     )
     if extracted_footnotes:
         ir.footnotes.extend(extracted_footnotes)
         ir.clean_stats.footnotes_isolated += len(extracted_footnotes)
 
     # ------------------------------------------------------------------
-    # Step 4: Zero-margin reflow — intra-block hyphen de-split & unwrap.
+    # Step 4: Zero-margin reflow — universal intra-block hyphen de-split & unwrap.
     # ------------------------------------------------------------------
     unwrapped: list[TextBlock] = []
     for blk in surviving:
         if blk.kind == "paragraph":
-            new_text, n_hyph, n_rep = _dehyphenate_and_unwrap_block(blk)
+            new_text, n_hyph, n_rep = _dehyphenate_and_unwrap_block(
+                blk,
+                is_albanian=doc_is_albanian,
+            )
             ir.clean_stats.hyphens_joined += n_hyph
             ir.clean_stats.paragraphs_repaired += n_rep
             unwrapped.append(replace(blk, text=new_text))
@@ -763,16 +716,42 @@ def clean_document_spatial(ir: DocumentIR) -> DocumentIR:
             unwrapped.append(blk)
 
     # ------------------------------------------------------------------
-    # Step 5: Cross-page paragraph stitching & hyphen joining.
+    # Step 4.5: Editorial Structure Pass — promote standalone chapter/section headers.
     # ------------------------------------------------------------------
-    final_blocks, cross_hyph, cross_rep, cross_joins = _merge_consecutive_body_blocks(unwrapped)
+    structured = _promote_editorial_headings(unwrapped)
+
+    # ------------------------------------------------------------------
+    # Step 5: Cross-page paragraph stitching & universal cross-block hyphen joining.
+    # ------------------------------------------------------------------
+    final_blocks, cross_hyph, cross_rep, cross_joins = _merge_consecutive_body_blocks(
+        structured,
+        is_albanian=doc_is_albanian,
+    )
     ir.clean_stats.hyphens_joined += cross_hyph
     ir.clean_stats.paragraphs_repaired += cross_rep
     ir.clean_stats.cross_page_joins += cross_joins
     ir.clean_stats.headings_detected = sum(1 for b in final_blocks if b.kind == "heading")
 
     ir.blocks = final_blocks
-    if final_blocks:
+
+    # ------------------------------------------------------------------
+    # Step 6: Albanian/bilingual punctuation spacing, dedup, & diacritic normalization.
+    # ------------------------------------------------------------------
+    clean_albanian_document(ir, enabled=albanian_fix)
+
+    if ir.blocks:
         ir.refresh_language()
 
     return ir
+
+
+__all__ = [
+    "PROTECTED_KINDS",
+    "SCREENPLAY_KINDS",
+    "_estimate_surviving_body_median",
+    "_extract_and_link_footnotes",
+    "_link_inline_marker_in_page",
+    "_parse_footnote_entries",
+    "_unwrap_plain_text",
+    "clean_document_spatial",
+]

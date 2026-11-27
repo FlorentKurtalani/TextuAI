@@ -64,7 +64,15 @@ class JobRecord:
     detected_title: str = ""
     smart_filename: str = ""
     cover_preview_data_url: str | None = None
+    epub_validation: dict[str, Any] | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    # Internal fields retained for instant metadata edit & re-export (NOT serialized).
+    ir: Any = field(default=None, repr=False)
+    preserve_structure: bool = True
+    rename_mode: str = "off"
+    rename_template: str = "{Author} - {Title}"
+    auto_cover: str = "off"
+    cover_theme: str = "dark"
 
     def to_response(self) -> dict[str, Any]:
         return {
@@ -82,12 +90,15 @@ class JobRecord:
             "detected_title": self.detected_title,
             "smart_filename": self.smart_filename,
             "cover_preview_data_url": self.cover_preview_data_url,
+            "epub_validation": self.epub_validation,
             "created_at": self.created_at,
         }
 
 
 class JobStore:
     """Thread-safe bounded store of recent conversion jobs."""
+
+    MAX_RETAINED_IR = 20
 
     def __init__(self, max_jobs: int = 1000) -> None:
         self._lock = threading.Lock()
@@ -102,7 +113,16 @@ class JobStore:
             if len(self._jobs) > self._max_jobs:
                 oldest_key = next(iter(self._jobs))
                 self._jobs.pop(oldest_key, None)
+            # Cap retained DocumentIR references to the most recent 20 jobs to keep memory bounded.
+            retained = [rec for rec in self._jobs.values() if rec.ir is not None]
+            if len(retained) > self.MAX_RETAINED_IR:
+                for old in retained[: -self.MAX_RETAINED_IR]:
+                    old.ir = None
         return record
+
+    def register_allowed_path(self, path: Path) -> None:
+        with self._lock:
+            self._allowed_paths.add(path.resolve())
 
     def get(self, job_id: str) -> JobRecord | None:
         with self._lock:

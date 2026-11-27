@@ -54,8 +54,73 @@ _FOOTNOTE_START_RE = re.compile(
     r"^(?:[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}\s+|\[\d{1,3}\]\s+|\d{1,3}[.)]\s+|[*†‡§]\s+)"
 )
 _NUMBERED_SECTION_RE = re.compile(r"^\d+(?:\.\d+){1,3}\.?\s+\S+")
+_PAGE_RANGE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212]")
+_PAGE_TOKEN_SINGLE_RE = re.compile(r"^(\d+)$")
+_PAGE_TOKEN_RANGE_RE = re.compile(r"^(\d*)\s*-\s*(\d*)$")
+_PDF_YEAR_RE = re.compile(r"(?:^|[^\d])((?:1\d|2\d)\d{2})")
 
 _SUPERSCRIPT_TRANS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def parse_page_range(spec: str | None, total_pages: int) -> list[int]:
+    """Parse a 1-based page range spec into sorted, deduplicated 0-based page indices.
+
+    Supports:
+    - ``""`` / ``None`` -> all pages ``[0, ..., total_pages - 1]``
+    - ``"5-312"`` / ``"5–312"`` / ``"5—312"`` (hyphen, en-dash, em-dash)
+    - ``"1, 3-5, 10"`` (comma-separated pages and ranges)
+    - Open-ended ``"5-"`` (page 5 to end) and ``"-10"`` (page 1 to 10)
+
+    Clamps upper bounds gracefully to ``total_pages``. Raises ``ValueError`` only if
+    the syntax is invalid or yields 0 valid pages for a non-empty spec.
+    """
+    safe_total = max(0, int(total_pages))
+    if spec is None or not str(spec).strip():
+        return list(range(safe_total))
+
+    cleaned = normalize_text(str(spec)).strip()
+    cleaned = _PAGE_RANGE_DASH_RE.sub("-", cleaned)
+
+    tokens = [tok.strip() for tok in cleaned.split(",")]
+    if not tokens or any(not tok for tok in tokens):
+        raise ValueError(f"Invalid page range syntax: {spec!r}")
+
+    selected: set[int] = set()
+    for tok in tokens:
+        m_single = _PAGE_TOKEN_SINGLE_RE.match(tok)
+        if m_single:
+            page_num = int(m_single.group(1))
+            if page_num < 1:
+                raise ValueError(f"Page numbers must be >= 1 in page range: {spec!r}")
+            if page_num <= safe_total:
+                selected.add(page_num - 1)
+            continue
+
+        m_range = _PAGE_TOKEN_RANGE_RE.match(tok)
+        if m_range:
+            start_str, end_str = m_range.group(1), m_range.group(2)
+            if not start_str and not end_str:
+                raise ValueError(f"Invalid empty range token '-' in page range: {spec!r}")
+            start_p = int(start_str) if start_str else 1
+            end_p = int(end_str) if end_str else safe_total
+            if start_p < 1 or (end_str and end_p < 1):
+                raise ValueError(f"Page numbers must be >= 1 in page range: {spec!r}")
+            if end_str and start_p > end_p:
+                raise ValueError(
+                    f"Invalid page range '{tok}': start page ({start_p}) exceeds end page ({end_p})."
+                )
+            clamped_end = min(end_p, safe_total)
+            if start_p <= clamped_end:
+                selected.update(range(start_p - 1, clamped_end))
+            continue
+
+        raise ValueError(f"Invalid page range token {tok!r} in {spec!r}")
+
+    if not selected:
+        raise ValueError(
+            f"Page range {spec!r} matched 0 pages (document has {safe_total} pages)."
+        )
+    return sorted(selected)
 
 
 def _clean_pdf_line(text: str) -> str:
@@ -538,6 +603,7 @@ def parse_pdf(
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
     max_pages: int | None = None,
+    page_range: str | None = None,
 ) -> DocumentIR:
     """Parse a PDF file into `DocumentIR` using smart digital/scanned/hybrid page routing."""
     pdf_path = Path(path)
@@ -556,15 +622,25 @@ def parse_pdf(
         meta = doc.metadata or {}
         ir.metadata.title = normalize_text(str(meta.get("title") or "")).strip()
         ir.metadata.author = normalize_text(str(meta.get("author") or "")).strip()
+        subject = normalize_text(str(meta.get("subject") or "")).strip()
+        if subject:
+            ir.metadata.description = subject
+        creation_date = normalize_text(str(meta.get("creationDate") or "")).strip()
+        if creation_date:
+            m_year = _PDF_YEAR_RE.search(creation_date)
+            if m_year:
+                ir.metadata.year = m_year.group(1)
+
         total_doc_pages = len(doc)
-        effective_pages = (
-            min(total_doc_pages, max_pages) if (max_pages and max_pages > 0) else total_doc_pages
-        )
+        selected_indices = parse_page_range(page_range, total_doc_pages)
+        if max_pages is not None and max_pages > 0:
+            selected_indices = selected_indices[:max_pages]
+        effective_pages = len(selected_indices)
         ir.metadata.page_count = effective_pages
 
         all_blocks: list[TextBlock] = []
 
-        for page_idx in range(effective_pages):
+        for progress_idx, page_idx in enumerate(selected_indices, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 raise ConversionCancelled("Conversion cancelled by user.")
 
@@ -574,7 +650,7 @@ def parse_pdf(
             page_height = float(page.rect.height)
 
             if progress_callback is not None:
-                progress_callback(page_num, effective_pages, "analyzing")
+                progress_callback(progress_idx, effective_pages, "analyzing")
 
             separator_ys = _detect_footnote_separator_ys(page, page_width, page_height)
             if separator_ys:
@@ -587,7 +663,7 @@ def parse_pdf(
             if digital_char_count < SCANNED_TEXT_THRESHOLD and _page_has_rendered_ink(page):
                 if ocr_enabled and ocr_callback is not None:
                     if progress_callback is not None:
-                        progress_callback(page_num, effective_pages, "ocr")
+                        progress_callback(progress_idx, effective_pages, "ocr")
                     png_bytes = _render_page_for_ocr(page)
                     if png_bytes is not None:
                         ocr_text = ocr_callback(png_bytes)
@@ -602,7 +678,7 @@ def parse_pdf(
                 else:
                     all_blocks.extend(digital_blocks)
                 if progress_callback is not None:
-                    progress_callback(page_num, effective_pages, "page_done")
+                    progress_callback(progress_idx, effective_pages, "page_done")
                 continue
 
             # Route 2 & 3: Digital page or Hybrid page (digital text + large embedded raster images)
@@ -656,7 +732,7 @@ def parse_pdf(
                         sort_x0 = 0.0
 
                     if progress_callback is not None:
-                        progress_callback(page_num, effective_pages, "ocr")
+                        progress_callback(progress_idx, effective_pages, "ocr")
                     ocr_text = ocr_callback(png_bytes)
                     ir.clean_stats.ocr_embedded_images += 1
                     embedded_blocks = _ocr_text_to_blocks(
@@ -673,7 +749,7 @@ def parse_pdf(
             page_items.sort(key=lambda item: (item[0], item[1], item[2]))
             all_blocks.extend(item[3] for item in page_items)
             if progress_callback is not None:
-                progress_callback(page_num, effective_pages, "page_done")
+                progress_callback(progress_idx, effective_pages, "page_done")
 
         headings_count = _classify_headings(all_blocks, page_separator_ys=ir.page_separator_ys)
         ir.blocks = all_blocks

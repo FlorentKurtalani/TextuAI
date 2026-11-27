@@ -1,5 +1,5 @@
 /* ==========================================================================
-   TextuAI v1.1.1 — Studio Controller (Zero-dependency ES2022 SPA)
+   TextuAI v1.2.0 — Studio Controller (Zero-dependency ES2022 SPA)
    ========================================================================== */
 
 (function () {
@@ -61,14 +61,16 @@
      ------------------------------------------------------------------------ */
   const state = {
     theme: "dark",
-    queue: [],            // [{ id, file, name, size, ext, status, result, error, customFilename }]
+    queue: [],            // [{ id, file, name, size, ext, status, result, error, customFilename, pageRange, metadataOverride }]
     selectedId: null,
     editingRenameId: null,
     outputFormat: "md",   // txt | md | pdf | epub | rtf
     cleanBookText: true,
+    albanianDiacriticFix: true,
     mlxPolish: false,
     ocrEnabled: true,
     ocrEngine: "mlx",     // mlx | vision
+    ocrProofread: false,
     preserveStructure: true,
     autoCoverEnabled: false,
     autoCoverMode: "missing", // missing | always
@@ -76,6 +78,8 @@
     renameMode: "off",        // off | kindle | custom
     renameTemplate: "{Author} - {Title}",
     viewMode: "split",    // split | after | before
+    metadataOpen: false,
+    metadataBusy: false,
     isConverting: false,
     cancelRequested: false,
     activeRunId: null,
@@ -91,6 +95,7 @@
     modalOpen: false,
     guideOpen: false,
     guideStep: 0,
+    guideDismissed: false,
     coverLightboxOpen: false,
     updateCheck: null,
     checkingUpdates: false,
@@ -131,12 +136,16 @@
     clearQueueBtn: document.getElementById("clearQueueBtn"),
 
     formatBtns: () => document.querySelectorAll("[data-format]"),
+    pageRangeRow: document.getElementById("pageRangeRow"),
+    pageRangeInput: document.getElementById("pageRangeInput"),
     toggleCleanBook: document.getElementById("toggleCleanBook"),
     polishSubControl: document.getElementById("polishSubControl"),
+    toggleAlbanianFix: document.getElementById("toggleAlbanianFix"),
     toggleMlxPolish: document.getElementById("toggleMlxPolish"),
     toggleOcr: document.getElementById("toggleOcr"),
     ocrEngineSubControl: document.getElementById("ocrEngineSubControl"),
     ocrEngineBtns: () => document.querySelectorAll("[data-ocr-engine]"),
+    toggleOcrProofread: document.getElementById("toggleOcrProofread"),
     toggleStructure: document.getElementById("toggleStructure"),
 
     toggleAutoCover: document.getElementById("toggleAutoCover"),
@@ -176,11 +185,26 @@
     previewTitle: document.getElementById("previewTitle"),
     previewLangBadge: document.getElementById("previewLangBadge"),
     previewOcrBadge: document.getElementById("previewOcrBadge"),
+    kindleReadyBadge: document.getElementById("kindleReadyBadge"),
     viewModeBtns: () => document.querySelectorAll("[data-view-mode]"),
+    metadataBtn: document.getElementById("metadataBtn"),
     copyBtn: document.getElementById("copyBtn"),
     copyBtnLabel: document.getElementById("copyBtnLabel"),
     downloadBtn: document.getElementById("downloadBtn"),
     revealBtn: document.getElementById("revealBtn"),
+
+    metadataDrawer: document.getElementById("metadataDrawer"),
+    metaTitle: document.getElementById("metaTitle"),
+    metaAuthor: document.getElementById("metaAuthor"),
+    metaAuthorSort: document.getElementById("metaAuthorSort"),
+    metaLanguage: document.getElementById("metaLanguage"),
+    metaPublisher: document.getElementById("metaPublisher"),
+    metaYear: document.getElementById("metaYear"),
+    metaSeries: document.getElementById("metaSeries"),
+    metaDescription: document.getElementById("metaDescription"),
+    metaStripBtn: document.getElementById("metaStripBtn"),
+    metaRegenBtn: document.getElementById("metaRegenBtn"),
+    metaApplyBtn: document.getElementById("metaApplyBtn"),
 
     statsBar: document.getElementById("statsBar"),
     previewPending: document.getElementById("previewPending"),
@@ -228,6 +252,7 @@
     guideStepTitle: document.getElementById("guideStepTitle"),
     guideStepDesc: document.getElementById("guideStepDesc"),
     guideDotBtns: () => document.querySelectorAll("[data-guide-step]"),
+    guideDontShowCheckbox: document.getElementById("guideDontShowCheckbox"),
     guideSkipBtn: document.getElementById("guideSkipBtn"),
     guideBackBtn: document.getElementById("guideBackBtn"),
     guideNextBtn: document.getElementById("guideNextBtn"),
@@ -323,7 +348,7 @@
   }
 
   function getCurrentVersion() {
-    return (state.health && state.health.version) ? String(state.health.version) : "1.1.1";
+    return (state.health && state.health.version) ? String(state.health.version) : "1.2.0";
   }
 
   /* ------------------------------------------------------------------------
@@ -539,6 +564,8 @@
         result: null,
         error: null,
         customFilename: "",
+        pageRange: "",
+        metadataOverride: null,
         isSamplePreview: false
       });
       if (!firstAddedId) firstAddedId = id;
@@ -553,6 +580,7 @@
       if (!state.selectedId || !getSelectedItem()) {
         state.selectedId = firstAddedId;
       }
+      syncMetadataDrawerFromSelected();
       renderWorkspace();
       requestEstimate();
     }
@@ -569,6 +597,7 @@
     if (state.selectedId === id) {
       const next = state.queue[idx] || state.queue[idx - 1] || null;
       state.selectedId = next ? next.id : null;
+      syncMetadataDrawerFromSelected();
     }
     renderWorkspace();
     requestEstimate();
@@ -579,6 +608,8 @@
     state.queue = [];
     state.selectedId = null;
     state.editingRenameId = null;
+    state.metadataOpen = false;
+    syncMetadataDrawerFromSelected();
     renderWorkspace();
     requestEstimate();
   }
@@ -614,13 +645,17 @@
     if (!hasFiles) {
       dom.estimatorStrip.classList.add("is-hidden");
       dom.liveProgressWrap.classList.add("is-hidden");
+      renderPageRangeControl();
+      renderMetadataDrawerState();
       return;
     }
 
     renderEstimatorStrip();
     renderLiveProgress();
     renderQueueList();
+    renderPageRangeControl();
     renderConvertButton();
+    renderMetadataDrawerState();
     renderPreview();
   }
 
@@ -798,8 +833,11 @@
       li.addEventListener("click", () => {
         if (state.editingRenameId === item.id) return;
         state.selectedId = item.id;
+        syncMetadataDrawerFromSelected();
         renderQueueList();
+        renderPageRangeControl(true);
         renderConvertButton();
+        renderMetadataDrawerState();
         renderPreview();
       });
 
@@ -828,6 +866,7 @@
   function renderToggleSubControls() {
     dom.toggleCleanBook.checked = state.cleanBookText;
     dom.polishSubControl.classList.toggle("is-hidden", !state.cleanBookText);
+    dom.toggleAlbanianFix.checked = state.albanianDiacriticFix;
     dom.toggleMlxPolish.checked = state.mlxPolish;
 
     dom.toggleOcr.checked = state.ocrEnabled;
@@ -837,10 +876,26 @@
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", String(active));
     });
+    dom.toggleOcrProofread.checked = state.ocrProofread;
 
     dom.toggleStructure.checked = state.preserveStructure;
+    renderPageRangeControl();
     renderAutoCoverControls();
     renderRenameControls();
+  }
+
+  function renderPageRangeControl(forceSync = false) {
+    const selected = getSelectedItem();
+    const isPdf = Boolean(selected && selected.ext === "pdf");
+    dom.pageRangeRow.classList.toggle("is-hidden", !isPdf);
+    dom.pageRangeInput.disabled = state.isConverting;
+    if (isPdf) {
+      if (forceSync || document.activeElement !== dom.pageRangeInput) {
+        dom.pageRangeInput.value = selected.pageRange || "";
+      }
+    } else if (forceSync || document.activeElement !== dom.pageRangeInput) {
+      dom.pageRangeInput.value = "";
+    }
   }
 
   function renderAutoCoverControls() {
@@ -884,6 +939,8 @@
     dom.convertKbd.classList.toggle("is-hidden", state.isConverting);
     dom.cancelBtn.classList.toggle("is-hidden", !state.isConverting);
     dom.previewPagesBtn.disabled = !canPreviewPages;
+    renderPageRangeControl();
+    renderMetadataDrawerState();
 
     if (state.isConverting) {
       dom.convertBtnLabel.textContent = i18n.t("controls.converting");
@@ -1055,6 +1112,319 @@
     dom.coverLightboxModal.classList.add("is-hidden");
   }
 
+  /* ------------------------------------------------------------------------
+     Collapsible Book Metadata Drawer (Strip / AI Regenerate / Apply)
+     ------------------------------------------------------------------------ */
+  function normalizeMetaLanguage(lang) {
+    const raw = String(lang || "").trim().toLowerCase();
+    if (!raw) return "";
+    if (raw === "bilingual" || raw === "sq+en" || raw === "en+sq") return "bilingual";
+    if (raw === "sq" || raw.startsWith("sq-") || raw.startsWith("sq_") || raw === "albanian") return "sq";
+    if (raw === "en" || raw.startsWith("en-") || raw.startsWith("en_") || raw === "english") return "en";
+    return "";
+  }
+
+  function clearMetadataInputs() {
+    dom.metaTitle.value = "";
+    dom.metaAuthor.value = "";
+    dom.metaAuthorSort.value = "";
+    dom.metaLanguage.value = "";
+    dom.metaPublisher.value = "";
+    dom.metaYear.value = "";
+    dom.metaSeries.value = "";
+    dom.metaDescription.value = "";
+  }
+
+  function populateMetadataInputs(meta) {
+    if (!meta || typeof meta !== "object") {
+      clearMetadataInputs();
+      return;
+    }
+    dom.metaTitle.value = meta.title ? String(meta.title) : "";
+    dom.metaAuthor.value = meta.author ? String(meta.author) : "";
+    dom.metaAuthorSort.value = meta.author_sort ? String(meta.author_sort) : "";
+    dom.metaLanguage.value = normalizeMetaLanguage(meta.language);
+    dom.metaPublisher.value = meta.publisher ? String(meta.publisher) : "";
+    dom.metaYear.value = meta.year ? String(meta.year) : "";
+    dom.metaSeries.value = meta.series ? String(meta.series) : "";
+    dom.metaDescription.value = meta.description ? String(meta.description) : "";
+  }
+
+  function readMetadataInputs() {
+    return {
+      title: dom.metaTitle.value.trim(),
+      author: dom.metaAuthor.value.trim(),
+      author_sort: dom.metaAuthorSort.value.trim(),
+      language: dom.metaLanguage.value.trim(),
+      publisher: dom.metaPublisher.value.trim(),
+      year: dom.metaYear.value.trim(),
+      series: dom.metaSeries.value.trim(),
+      description: dom.metaDescription.value.trim()
+    };
+  }
+
+  function syncMetadataDrawerFromSelected() {
+    const item = getSelectedItem();
+    if (!item) {
+      state.metadataOpen = false;
+      clearMetadataInputs();
+      renderMetadataDrawerState();
+      return;
+    }
+    if (item.metadataOverride && item.metadataOverride.strip_all) {
+      clearMetadataInputs();
+      return;
+    }
+    const source = item.metadataOverride || (item.result && item.result.metadata) || null;
+    if (source) {
+      populateMetadataInputs(source);
+    } else {
+      clearMetadataInputs();
+    }
+  }
+
+  function renderMetadataDrawerState() {
+    const item = getSelectedItem();
+    const hasItem = Boolean(item);
+    if (!hasItem) {
+      state.metadataOpen = false;
+    }
+    const isOpen = state.metadataOpen && hasItem;
+    dom.metadataBtn.disabled = !hasItem || state.isConverting;
+    dom.metadataBtn.classList.toggle("is-active", isOpen);
+    dom.metadataBtn.setAttribute("aria-expanded", String(isOpen));
+    dom.metadataDrawer.classList.toggle("is-hidden", !isOpen);
+
+    const disableActions = !hasItem || state.metadataBusy || state.isConverting;
+    dom.metaStripBtn.disabled = disableActions;
+    dom.metaRegenBtn.disabled = disableActions;
+    dom.metaApplyBtn.disabled = disableActions;
+  }
+
+  function toggleMetadataDrawer() {
+    const item = getSelectedItem();
+    if (!item || state.isConverting) return;
+    state.metadataOpen = !state.metadataOpen;
+    if (state.metadataOpen) {
+      syncMetadataDrawerFromSelected();
+    }
+    renderMetadataDrawerState();
+  }
+
+  function mergeMetadataApplyResponse(item, data, action) {
+    if (!item || !item.result || !data || typeof data !== "object") return;
+    const prev = item.result;
+    const nextMeta = data.metadata && typeof data.metadata === "object"
+      ? data.metadata
+      : (action === "strip" ? {} : (prev.metadata || {}));
+    const nextFilename = data.smart_filename || data.output_filename || prev.output_filename;
+    const nextCover = Object.prototype.hasOwnProperty.call(data, "cover_preview_data_url")
+      ? data.cover_preview_data_url
+      : (action === "strip" ? null : prev.cover_preview_data_url);
+    const nextValidation = Object.prototype.hasOwnProperty.call(data, "epub_validation")
+      ? data.epub_validation
+      : prev.epub_validation;
+
+    item.result = {
+      ...prev,
+      ...data,
+      metadata: nextMeta,
+      output_filename: nextFilename,
+      smart_filename: data.smart_filename || nextFilename,
+      output_path: data.output_path || prev.output_path,
+      detected_title: Object.prototype.hasOwnProperty.call(data, "detected_title")
+        ? data.detected_title
+        : (Object.prototype.hasOwnProperty.call(nextMeta, "title") ? nextMeta.title : prev.detected_title),
+      detected_author: Object.prototype.hasOwnProperty.call(data, "detected_author")
+        ? data.detected_author
+        : (Object.prototype.hasOwnProperty.call(nextMeta, "author") ? nextMeta.author : prev.detected_author),
+      cover_preview_data_url: nextCover,
+      _coverPreviewRequested: action === "strip" ? true : prev._coverPreviewRequested,
+      epub_validation: nextValidation
+    };
+  }
+
+  async function handleMetadataStrip() {
+    const item = getSelectedItem();
+    if (!item || state.metadataBusy || state.isConverting) return;
+
+    if (item.result && item.result.job_id) {
+      state.metadataBusy = true;
+      renderMetadataDrawerState();
+      try {
+        const res = await fetch("/api/metadata/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            job_id: item.result.job_id,
+            action: "strip"
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        }
+        mergeMetadataApplyResponse(item, data, "strip");
+        item.metadataOverride = null;
+        clearMetadataInputs();
+        renderQueueList();
+        renderPreview();
+        showToast(i18n.t("toast.metaStripped"));
+      } catch (err) {
+        showToast(err instanceof Error && err.message ? err.message : i18n.t("toast.metaFailed"));
+      } finally {
+        state.metadataBusy = false;
+        renderMetadataDrawerState();
+      }
+      return;
+    }
+
+    clearMetadataInputs();
+    item.metadataOverride = { strip_all: true };
+    showToast(i18n.t("toast.metaStrippedPending"));
+  }
+
+  async function handleMetadataRegenerate() {
+    const item = getSelectedItem();
+    if (!item || state.metadataBusy || state.isConverting) return;
+
+    state.metadataBusy = true;
+    renderMetadataDrawerState();
+    try {
+      if (item.result && item.result.job_id) {
+        const res = await fetch("/api/metadata/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            job_id: item.result.job_id,
+            action: "regenerate"
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        }
+        mergeMetadataApplyResponse(item, data, "regenerate");
+        item.metadataOverride = null;
+        populateMetadataInputs(item.result.metadata || data.metadata || data);
+        renderQueueList();
+        renderPreview();
+        showToast(i18n.t("toast.metaRegenerated"));
+      } else {
+        const fd = new FormData();
+        fd.append("file", item.file, item.name);
+        fd.append("use_mlx", String(getEffectiveOcrMode() === "mlx"));
+        const res = await fetch("/api/metadata/extract", {
+          method: "POST",
+          body: fd
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        }
+        const extracted = data.metadata && typeof data.metadata === "object" ? data.metadata : data;
+        populateMetadataInputs(extracted);
+        item.metadataOverride = readMetadataInputs();
+        showToast(i18n.t("toast.metaRegenerated"));
+      }
+    } catch (err) {
+      showToast(err instanceof Error && err.message ? err.message : i18n.t("toast.metaFailed"));
+    } finally {
+      state.metadataBusy = false;
+      renderMetadataDrawerState();
+    }
+  }
+
+  async function handleMetadataApply() {
+    const item = getSelectedItem();
+    if (!item || state.metadataBusy || state.isConverting) return;
+
+    const metaPayload = readMetadataInputs();
+
+    if (item.result && item.result.job_id) {
+      state.metadataBusy = true;
+      renderMetadataDrawerState();
+      try {
+        const res = await fetch("/api/metadata/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            job_id: item.result.job_id,
+            action: "apply",
+            metadata: metaPayload,
+            regenerate_cover: true
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        }
+        mergeMetadataApplyResponse(item, data, "apply");
+        item.metadataOverride = null;
+        populateMetadataInputs(item.result.metadata || metaPayload);
+        renderQueueList();
+        renderPreview();
+        showToast(i18n.t("toast.metaApplied"));
+      } catch (err) {
+        showToast(err instanceof Error && err.message ? err.message : i18n.t("toast.metaFailed"));
+      } finally {
+        state.metadataBusy = false;
+        renderMetadataDrawerState();
+      }
+      return;
+    }
+
+    item.metadataOverride = metaPayload;
+    showToast(i18n.t("toast.metaSaved"));
+  }
+
+  /* ------------------------------------------------------------------------
+     Kindle-Ready Validator Badge
+     ------------------------------------------------------------------------ */
+  function renderKindleReadyBadge(item) {
+    const res = item && item.status === "done" ? item.result : null;
+    const val = res && res.output_format === "epub" && res.epub_validation && typeof res.epub_validation === "object"
+      ? res.epub_validation
+      : null;
+
+    if (!val || typeof val.kindle_ready !== "boolean") {
+      dom.kindleReadyBadge.classList.add("is-hidden");
+      dom.kindleReadyBadge.classList.remove("is-valid", "is-warn");
+      dom.kindleReadyBadge.removeAttribute("title");
+      return;
+    }
+
+    dom.kindleReadyBadge.classList.remove("is-hidden", "is-valid", "is-warn");
+
+    if (val.kindle_ready === true) {
+      dom.kindleReadyBadge.classList.add("is-valid");
+      dom.kindleReadyBadge.textContent = i18n.t("preview.kindleReady");
+
+      let checksList = [];
+      if (Array.isArray(val.checks_passed) && val.checks_passed.length > 0) {
+        checksList = val.checks_passed;
+      } else if (Array.isArray(val.checks) && val.checks.length > 0) {
+        checksList = val.checks;
+      } else if (val.checks && typeof val.checks === "object") {
+        checksList = Object.keys(val.checks).filter((k) => Boolean(val.checks[k]));
+      }
+
+      dom.kindleReadyBadge.title = checksList.length > 0
+        ? i18n.t("preview.kindleChecksPrefix", { checks: checksList.join(" · ") })
+        : i18n.t("preview.kindleChecksDefault");
+    } else {
+      dom.kindleReadyBadge.classList.add("is-warn");
+      dom.kindleReadyBadge.textContent = i18n.t("preview.kindleWarn");
+
+      const errs = Array.isArray(val.errors) && val.errors.length > 0
+        ? val.errors
+        : (Array.isArray(val.warnings) && val.warnings.length > 0 ? val.warnings : []);
+      dom.kindleReadyBadge.title = errs.length > 0
+        ? i18n.t("preview.kindleErrorsPrefix", { errors: errs.join(" · ") })
+        : i18n.t("preview.kindleWarn");
+    }
+  }
+
   function renderPreview() {
     const item = getSelectedItem();
     renderViewModeButtons();
@@ -1064,9 +1434,11 @@
       dom.previewTitle.textContent = "—";
       dom.previewLangBadge.classList.add("is-hidden");
       dom.previewOcrBadge.classList.add("is-hidden");
+      renderKindleReadyBadge(null);
       dom.statsBar.classList.add("is-hidden");
       dom.pendingPreviewPagesBtn.classList.add("is-hidden");
       setPreviewActionsEnabled(false, false);
+      renderMetadataDrawerState();
       showPreviewStage("pending");
       return;
     }
@@ -1114,6 +1486,9 @@
     } else {
       dom.previewOcrBadge.classList.add("is-hidden");
     }
+
+    renderKindleReadyBadge(item);
+    renderMetadataDrawerState();
 
     if (item.status === "converting") {
       dom.statsBar.classList.add("is-hidden");
@@ -1214,6 +1589,9 @@
     addCounter(stats.headings_detected, "stats.headings", false, false);
     addCounter(stats.footnotes_isolated, "stats.footnotes", true, false);
     addCounter(stats.cross_page_joins, "stats.crossPage", true, false);
+    addCounter(stats.diacritics_fixed, "stats.diacritics", true, false);
+    addCounter(stats.duplicate_lines_removed, "stats.duplicateLines", true, false);
+    addCounter(stats.ocr_proofread_fixes, "stats.ocrProofread", true, false);
     addCounter(stats.paragraphs_repaired, "stats.paragraphs", false, false);
     addCounter(stats.ocr_pages, "stats.ocrPages", false, false);
     addCounter(stats.ocr_embedded_images, "stats.ocrImages", false, false);
@@ -1459,7 +1837,9 @@
   function appendConversionOptions(formData) {
     formData.append("output_format", state.outputFormat);
     formData.append("clean_book_text", String(state.cleanBookText));
+    formData.append("albanian_diacritic_fix", String(state.cleanBookText && state.albanianDiacriticFix));
     formData.append("ocr_mode", getEffectiveOcrMode());
+    formData.append("ocr_proofread", String(state.ocrEnabled && state.ocrProofread));
     formData.append("preserve_structure", String(state.preserveStructure));
     formData.append("mlx_polish", String(state.cleanBookText && state.mlxPolish));
     formData.append("rename_mode", state.renameMode);
@@ -1590,6 +1970,8 @@
           fd.append("file", item.file, item.name);
           appendConversionOptions(fd);
           fd.append("custom_filename", item.customFilename || "");
+          fd.append("page_range", (item.pageRange || "").trim());
+          fd.append("metadata_override_json", item.metadataOverride ? JSON.stringify(item.metadataOverride) : "");
           fd.append("run_id", runId);
           fd.append("book_index", String(idx + 1));
           fd.append("total_books", String(targets.length));
@@ -1616,12 +1998,14 @@
           item.status = "done";
           item.result = payload;
           item.error = null;
+          item.metadataOverride = null;
           item.isSamplePreview = maxPages > 0;
           completedInRun += 1;
 
           const currentSel = getSelectedItem();
           if (state.selectedId === item.id || !currentSel || !currentSel.result) {
             state.selectedId = item.id;
+            syncMetadataDrawerFromSelected();
           }
 
           renderQueueList();
@@ -2216,14 +2600,34 @@
   }
 
   /* ------------------------------------------------------------------------
-     Skippable 3-Step First-Launch Quick Guide
+     Non-Intrusive 3-Step Quick Guide + Backend Prefs Persistence
      ------------------------------------------------------------------------ */
-  function markGuideSeen() {
+  function isGuideSeenLocally() {
     try {
-      localStorage.setItem(GUIDE_SEEN_KEY, "1");
+      return Boolean(localStorage.getItem(GUIDE_SEEN_KEY));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function persistGuideDismissed(dismissed) {
+    const flag = Boolean(dismissed);
+    state.guideDismissed = flag;
+    try {
+      if (flag) {
+        localStorage.setItem(GUIDE_SEEN_KEY, "1");
+      } else {
+        localStorage.removeItem(GUIDE_SEEN_KEY);
+      }
     } catch (_) {
       // Ignore storage errors
     }
+
+    fetch("/api/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ quick_guide_dismissed: flag })
+    }).catch(() => {});
   }
 
   function renderQuickGuide() {
@@ -2247,27 +2651,55 @@
       : i18n.t("guide.next");
   }
 
-  function openQuickGuide(startStep) {
+  function openQuickGuide(startStep, { isAutoLaunch = false } = {}) {
     state.guideStep = Number.isInteger(startStep) ? startStep : 0;
     state.guideOpen = true;
+    if (dom.guideDontShowCheckbox) {
+      dom.guideDontShowCheckbox.checked = isAutoLaunch
+        ? true
+        : Boolean(state.guideDismissed || isGuideSeenLocally());
+    }
     renderQuickGuide();
     dom.quickGuideModal.classList.remove("is-hidden");
   }
 
-  function closeQuickGuide() {
+  function closeQuickGuide({ forceDismiss = false } = {}) {
     state.guideOpen = false;
     dom.quickGuideModal.classList.add("is-hidden");
-    markGuideSeen();
+    const shouldDismiss = Boolean(
+      forceDismiss || (dom.guideDontShowCheckbox && dom.guideDontShowCheckbox.checked)
+    );
+    persistGuideDismissed(shouldDismiss);
   }
 
-  function maybeShowFirstLaunchGuide() {
+  async function maybeShowFirstLaunchGuide() {
     if (window.__TEXTUAI_SKIP_GUIDE) return;
-    try {
-      if (localStorage.getItem(GUIDE_SEEN_KEY)) return;
-    } catch (_) {
-      // Proceed to open guide if storage unavailable
+    if (isGuideSeenLocally()) {
+      state.guideDismissed = true;
+      return;
     }
-    openQuickGuide(0);
+
+    try {
+      const res = await fetch("/api/prefs");
+      if (res.ok) {
+        const prefs = await res.json();
+        if (prefs && prefs.quick_guide_dismissed === true) {
+          state.guideDismissed = true;
+          try {
+            localStorage.setItem(GUIDE_SEEN_KEY, "1");
+          } catch (_) {
+            // Ignore storage errors
+          }
+          return;
+        }
+      }
+    } catch (_) {
+      // Backend prefs unavailable; fall back to localStorage check
+    }
+
+    if (!isGuideSeenLocally() && !state.guideDismissed) {
+      openQuickGuide(0, { isAutoLaunch: true });
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -2410,6 +2842,12 @@
           closeModelModal();
           return;
         }
+        if (state.metadataOpen) {
+          e.preventDefault();
+          state.metadataOpen = false;
+          renderMetadataDrawerState();
+          return;
+        }
       }
 
       if (mod && e.key.toLowerCase() === "o") {
@@ -2481,8 +2919,8 @@
 
     // Quick Guide (?) button & modal controls
     dom.quickGuideBtn.addEventListener("click", () => openQuickGuide(0));
-    dom.guideSkipTopBtn.addEventListener("click", closeQuickGuide);
-    dom.guideSkipBtn.addEventListener("click", closeQuickGuide);
+    dom.guideSkipTopBtn.addEventListener("click", () => closeQuickGuide({ forceDismiss: true }));
+    dom.guideSkipBtn.addEventListener("click", () => closeQuickGuide({ forceDismiss: true }));
     dom.guideBackBtn.addEventListener("click", () => {
       if (state.guideStep > 0) {
         state.guideStep -= 1;
@@ -2567,10 +3005,22 @@
       });
     });
 
+    // PDF Page Range Trimmer (per queue item)
+    dom.pageRangeInput.addEventListener("input", () => {
+      const selected = getSelectedItem();
+      if (selected && selected.ext === "pdf") {
+        selected.pageRange = dom.pageRangeInput.value;
+      }
+    });
+
     // Core Toggles + Sub-controls
     dom.toggleCleanBook.addEventListener("change", () => {
       state.cleanBookText = dom.toggleCleanBook.checked;
       renderToggleSubControls();
+    });
+
+    dom.toggleAlbanianFix.addEventListener("change", () => {
+      state.albanianDiacriticFix = dom.toggleAlbanianFix.checked;
     });
 
     dom.toggleMlxPolish.addEventListener("change", () => {
@@ -2592,6 +3042,10 @@
           renderEstimatorStrip();
         }
       });
+    });
+
+    dom.toggleOcrProofread.addEventListener("change", () => {
+      state.ocrProofread = dom.toggleOcrProofread.checked;
     });
 
     dom.toggleStructure.addEventListener("change", () => {
@@ -2709,7 +3163,11 @@
       });
     });
 
-    // Preview action buttons
+    // Preview action buttons & Book Metadata Drawer
+    dom.metadataBtn.addEventListener("click", toggleMetadataDrawer);
+    dom.metaStripBtn.addEventListener("click", handleMetadataStrip);
+    dom.metaRegenBtn.addEventListener("click", handleMetadataRegenerate);
+    dom.metaApplyBtn.addEventListener("click", handleMetadataApply);
     dom.copyBtn.addEventListener("click", copyActiveOutput);
     dom.downloadBtn.addEventListener("click", downloadActiveOutput);
     dom.revealBtn.addEventListener("click", revealActiveOutput);

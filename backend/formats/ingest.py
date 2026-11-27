@@ -554,6 +554,7 @@ def ingest_file(
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_event: Any | None = None,
     max_pages: int | None = None,
+    page_range: str | None = None,
 ) -> DocumentIR:
     """Ingest any supported document or image into a normalized `DocumentIR`."""
     file_path = Path(path)
@@ -572,6 +573,7 @@ def ingest_file(
             progress_callback=progress_callback,
             cancel_event=cancel_event,
             max_pages=max_pages,
+            page_range=page_range,
         )
     if progress_callback is not None:
         progress_callback(1, 1, "ocr" if ext in IMAGE_EXTENSIONS else "analyzing")
