@@ -12,9 +12,19 @@ private func stderrPrint(_ message: String) {
 private struct TextFragment {
     let text: String
     let box: CGRect
+    let confidence: Float
 }
 
-private func groupAndSortLines(_ fragments: [TextFragment]) -> [String] {
+private struct GroupedLine {
+    let text: String
+    let x0: Double
+    let y0: Double
+    let x1: Double
+    let y1: Double
+    let confidence: Double
+}
+
+private func groupAndSortLinesDetailed(_ fragments: [TextFragment]) -> [GroupedLine] {
     guard !fragments.isEmpty else { return [] }
 
     // Vision normalized coordinates have origin at bottom-left (higher midY = higher on page).
@@ -47,8 +57,27 @@ private func groupAndSortLines(_ fragments: [TextFragment]) -> [String] {
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        return joined.isEmpty ? nil : joined
+            .precomposedStringWithCanonicalMapping
+        guard !joined.isEmpty else { return nil }
+        let minX = ordered.map(\.box.minX).min() ?? 0
+        let maxX = ordered.map(\.box.maxX).max() ?? 1
+        let minY = ordered.map(\.box.minY).min() ?? 0
+        let maxY = ordered.map(\.box.maxY).max() ?? 1
+        let avgConf = ordered.map { Double($0.confidence) }.reduce(0, +) / Double(ordered.count)
+        // Convert Vision bottom-left origin to top-left [0..1] coordinates.
+        return GroupedLine(
+            text: joined,
+            x0: Double(minX),
+            y0: Double(max(0, 1.0 - maxY)),
+            x1: Double(maxX),
+            y1: Double(min(1.0, 1.0 - minY)),
+            confidence: avgConf
+        )
     }
+}
+
+private func groupAndSortLines(_ fragments: [TextFragment]) -> [String] {
+    return groupAndSortLinesDetailed(fragments).map(\.text)
 }
 
 private func extractOrientation(from source: CGImageSource) -> CGImagePropertyOrientation {
@@ -64,12 +93,13 @@ private func extractOrientation(from source: CGImageSource) -> CGImagePropertyOr
 
 private func run() -> Int32 {
     let args = CommandLine.arguments
-    guard args.count >= 2 else {
-        stderrPrint("Usage: vision_ocr <image_path>")
+    let jsonMode = args.contains("--json")
+    let positional = args.dropFirst().filter { $0 != "--json" }
+    guard let imagePath = positional.first else {
+        stderrPrint("Usage: vision_ocr [--json] <image_path>")
         return 1
     }
 
-    let imagePath = args[1]
     let imageURL = URL(fileURLWithPath: imagePath)
     guard FileManager.default.fileExists(atPath: imageURL.path) else {
         stderrPrint("vision_ocr: file not found: \(imagePath)")
@@ -107,8 +137,24 @@ private func run() -> Int32 {
         guard let candidate = obs.topCandidates(1).first else { continue }
         let str = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
         if !str.isEmpty {
-            fragments.append(TextFragment(text: str, box: obs.boundingBox))
+            fragments.append(TextFragment(text: str, box: obs.boundingBox, confidence: candidate.confidence))
         }
+    }
+
+    if jsonMode {
+        let grouped = groupAndSortLinesDetailed(fragments)
+        let payload: [[String: Any]] = grouped.map { item in
+            [
+                "text": item.text,
+                "bbox": [item.x0, item.y0, item.x1, item.y1],
+                "confidence": item.confidence
+            ]
+        }
+        if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) {
+            FileHandle.standardOutput.write(jsonData)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        }
+        return 0
     }
 
     let lines = groupAndSortLines(fragments)
