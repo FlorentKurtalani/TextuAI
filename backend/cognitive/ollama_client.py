@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -208,11 +209,38 @@ class OllamaClient:
         *,
         timeout: float = 45.0,
         max_retries: int = 1,
+        wall_clock: bool = False,
     ) -> dict[str, Any] | None:
         url = f"{self.base_url}{endpoint}"
         raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.last_timed_out = False
         self.last_error = ""
+
+        if wall_clock:
+            # Socket timeouts can reset as data arrives. Closing this one-shot
+            # HTTP connection at the deadline also cancels Ollama's generation.
+            try:
+                reply = subprocess.run(
+                    [
+                        "/usr/bin/curl", "--disable", "--silent", "--show-error", "--fail",
+                        "--max-time", str(timeout), "--header", "Content-Type: application/json",
+                        "--data-binary", "@-", url,
+                    ],
+                    input=raw_bytes,
+                    capture_output=True,
+                    timeout=timeout,
+                )
+                if reply.returncode == 0:
+                    parsed = json.loads(reply.stdout)
+                    return parsed if isinstance(parsed, dict) else None
+                self.last_timed_out = reply.returncode == 28
+                self.last_error = reply.stderr.decode("utf-8", errors="replace").strip()
+            except subprocess.TimeoutExpired:
+                self.last_timed_out = True
+                self.last_error = f"timeout:{timeout:.2f}s"
+            except (OSError, ValueError) as exc:
+                self.last_error = str(exc)
+            return None
 
         attempts = max(1, int(max_retries) + 1)
         for attempt in range(attempts):
@@ -257,6 +285,9 @@ class OllamaClient:
         temperature: float = 0.0,
         num_ctx: int = 8192,
         max_retries: int = 1,
+        num_predict: int | None = None,
+        wall_clock: bool = False,
+        keep_alive: int | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         """Send a JSON-mode chat request to Ollama with strict `think: False`, `num_ctx`, and timeout.
 
@@ -276,6 +307,8 @@ class OllamaClient:
             "num_ctx": int(num_ctx),
             "temperature": float(temperature),
         }
+        if num_predict is not None:
+            options["num_predict"] = num_predict
 
         payload: dict[str, Any] = {
             "model": target_model,
@@ -285,7 +318,12 @@ class OllamaClient:
             "format": "json",
             "options": options,
         }
-        data = self._post_json("/api/chat", payload, timeout=timeout, max_retries=max_retries)
+        if keep_alive is not None:
+            payload["keep_alive"] = keep_alive
+        if wall_clock:
+            data = self._post_json("/api/chat", payload, timeout=timeout, max_retries=0, wall_clock=True)
+        else:
+            data = self._post_json("/api/chat", payload, timeout=timeout, max_retries=max_retries)
         if data:
             msg = data.get("message")
             content = msg.get("content", "") if isinstance(msg, dict) else ""
@@ -295,7 +333,7 @@ class OllamaClient:
                     return parsed
 
         # Do not burn a second full timeout window if /api/chat already timed out.
-        if self.last_timed_out:
+        if wall_clock or self.last_timed_out:
             return None
 
         # Fallback to /api/generate with strict format="json" for Ollama builds where /api/chat omits content.

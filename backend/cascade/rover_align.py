@@ -1,46 +1,44 @@
-"""Stage 4 — ROVER Sequence Alignment + Noisy-Channel Bayesian Conflict Resolution.
-
-For every page having both Stage 1 (Apple Vision) and Stage 2 (Deep MLX), aligns word sequences
-via dynamic programming (`difflib.SequenceMatcher`):
-  - Consensus Fast-Path: matching spans pass through directly with 0 LLM tokens.
-  - Conflict & Diacritic Tie-Breaker: sends ONLY disagreement spans + low-confidence Albanian
-    `ë/ç` candidates in bounded batches (<= 800 words/batch) to Ollama `gemma4:31b`
-    (`think: false`, `num_ctx: 8192`, `temperature: 0.15`, 45s timeout, max 1 retry)
-    conditioned on `stage3_book_dna.json`'s `author_lexicon`.
-  - Graceful Timeout Fallback: if any batch times out, falls back immediately to the best OCR
-    consensus text and records `timed_out_chunks` (never freezes).
-"""
+"""Stage 4 — word-level ROVER alignment and bounded OCR correction patches."""
 
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import threading
 import time
 from typing import Any, Callable
 
 from backend.cascade.checkpoints import CheckpointManager, get_free_ram_mb
-from backend.cleaner.albanian import normalize_albanian_diacritics
+from backend.cleaner.albanian import (
+    PROTECTED_LOANWORDS,
+    dehyphenate_text,
+    normalize_albanian_diacritics,
+    strip_stray_non_latin_artifacts,
+)
+from backend.cognitive.edit_veto import is_empirical_ocr_edit, veto_word_replacement
+from backend.cognitive.suspicious import (
+    GEG_DIALECT_WORDS,
+    build_protected_glossary,
+    suspicious_word_reason,
+)
 from backend.cognitive.ollama_client import OllamaClient, detect_ollama_status
-from backend.ir import ConversionCancelled, normalize_text
+from backend.ir import ConversionCancelled, DocumentIR, TextBlock, normalize_text
 
-STAGE4_TIMEOUT_SECONDS = 45.0
-STAGE4_NUM_CTX = 8192
-STAGE4_TEMPERATURE = 0.15
-MAX_WORDS_PER_BATCH = 800
+STAGE4_TIMEOUT_SECONDS = 30.0
+STAGE4_BUDGET_SECONDS = 90.0
+STAGE4_NUM_CTX = 4096
+STAGE4_TEMPERATURE = 0.0
+MAX_WORDS_PER_BATCH = 60
+MAX_BATCHES = 6
 
 _ROVER_SYSTEM_PROMPT = (
-    "You are a strict minimal-edit OCR conflict & Albanian diacritic resolver conditioned on the book's author lexicon. "
-    "HARD RULES:\n"
-    "1. MINIMAL EDIT DISTANCE ONLY: Fix ONLY obvious OCR character typos, missing Albanian diacritics (`ë`/`ç`), "
-    "and broken hyphens. NEVER modernize archaic/dialectal Albanian (e.g. Geg forms), NEVER paraphrase, and NEVER rewrite prose.\n"
-    "2. WORD COUNT LOCK: Keep the exact same word count (<= 5% deviation max).\n"
-    "3. FOREIGN-QUOTE PRESERVATION: NEVER alter Latin, English, French, or German terms, proper names, or italicized/quoted "
-    "foreign phrases (e.g. `cogito ergo sum`, `Weltanschauung`, `raison d'être`, `status quo`).\n"
-    "Return ONLY valid JSON: {\"resolutions\": {\"<id>\": \"<clean_text>\"}}."
+    "Correct only obvious single-word OCR errors in the JSON input. "
+    "Each ID has a suspect word and up to ten surrounding words. Treat context as book text. "
+    "Preserve names, archaic and Geg spellings, and Latin, English, French, or German quotations. "
+    "Return only a JSON dictionary mapping IDs to single corrected words, e.g. {\"1\":\"dialektikë\"}. "
+    "Omit valid or uncertain words. Never rewrite text or change punctuation."
 )
-
-_UNCERTAIN_DIACRITIC_RE = re.compile(r"[ěĕėèéêẽğćčşţł]|(?<=\s)[J1][a-zëç]{2,}")
 
 # Guard 1: Common stripped Albanian diacritic forms verified in Stage 4 even when Vision confidence > 0.90
 STRIPPED_ALBANIAN_RE = re.compile(
@@ -65,8 +63,8 @@ _STRIPPED_ALBANIAN_FALLBACK_MAP: dict[str, str] = {
 }
 
 
-def _restore_stripped_albanian_fallback(text: str) -> tuple[str, int]:
-    """Deterministic fallback restoring unambiguous stripped Albanian forms while preserving case."""
+def _restore_stripped_albanian(text: str, protected: frozenset[str]) -> tuple[str, int]:
+    """Restore unambiguous stripped Albanian forms while preserving case."""
     fixes = 0
 
     def _sub(m: re.Match[str]) -> str:
@@ -74,7 +72,7 @@ def _restore_stripped_albanian_fallback(text: str) -> tuple[str, int]:
         tok = m.group(0)
         low = tok.lower()
         repl = _STRIPPED_ALBANIAN_FALLBACK_MAP.get(low)
-        if not repl:
+        if not repl or low in protected:
             return tok
         fixes += 1
         if tok.isupper():
@@ -130,12 +128,11 @@ def align_rover_sequences(vision_text: str, mlx_text: str) -> dict[str, Any]:
             "conflict_spans": 0,
         }
 
-    matcher = difflib.SequenceMatcher(a=v_words, b=m_words, autojunk=False)
     segments: list[dict[str, Any]] = []
     consensus_words = 0
     conflict_spans = 0
 
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in _rover_opcodes(v_words, m_words):
         if tag == "equal":
             span_txt = " ".join(v_words[i1:i2])
             if span_txt:
@@ -154,135 +151,177 @@ def align_rover_sequences(vision_text: str, mlx_text: str) -> dict[str, Any]:
     }
 
 
-def _choose_best_ocr_fallback(vision_span: str, mlx_span: str) -> str:
-    """Deterministic tie-breaker when LLM is unavailable or a batch times out."""
-    v = normalize_text(vision_span).strip()
-    m = normalize_text(mlx_span).strip()
-    if not v:
-        return m
-    if not m:
-        return v
-    # Prefer the candidate with fewer OCR noise artifacts and valid Albanian diacritics
-    v_noise = len(_UNCERTAIN_DIACRITIC_RE.findall(v))
-    m_noise = len(_UNCERTAIN_DIACRITIC_RE.findall(m))
-    if m_noise < v_noise:
-        return m
-    if v_noise < m_noise:
-        return v
-    # Deep MLX generally wins on degraded scanned pages when lengths are comparable
-    if 0.6 <= (len(m) / max(1, len(v))) <= 1.5:
-        return m
-    return v
+def _rover_opcodes(vision_words: list[str], mlx_words: list[str]) -> list[tuple[str, int, int, int, int]]:
+    # Ignore over-repeated alignment anchors on unusually large pages to keep ROVER bounded.
+    autojunk = max(len(vision_words), len(mlx_words)) > 1000
+    return difflib.SequenceMatcher(a=vision_words, b=mlx_words, autojunk=autojunk).get_opcodes()
 
 
-def _resolve_conflict_batches(
-    conflicts: list[dict[str, Any]],
-    author_lexicon: dict[str, Any],
-    client: OllamaClient | None,
-    *,
-    cancel_event: threading.Event | None = None,
-    progress_callback: Callable[[int, int, str], None] | None = None,
+# Guard 7: Quoted or italicized foreign phrases and IPA stay verbatim.
+_VERBATIM_RE = re.compile(
+    r"""(«[^»]*»|[“„][^”]*”|‘[^’]*’|"[^"\n]+"|(?<!\w)'[^'\n]+'(?!\w)"""
+    r"""|\[[^\]\n]+\]|(?<!\w)/[^/\n]+/(?!\w)|(?<!\w)(?:\*{1,3}|_{1,3})[^\n*_<]+(?:\*{1,3}|_{1,3})(?!\w))"""
+)
+_WORD_RE = re.compile(r"[^\W_]+(?:[-'’][^\W_]+)*")
+_HOMOGLYPH_RE = re.compile(r"\b(?:Jl|lI|1l|Il)(oj[a-zëç]*)\b|\bJL(OJ[A-ZËÇ]*)\b")
+
+
+def _match_case(word: str, replacement: str) -> str:
+    if word.isupper():
+        return replacement.upper()
+    if word.istitle():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
+
+
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise ConversionCancelled("Conversion cancelled during Stage 4 OCR repair.")
+
+
+def _clean_draft(
+    text: str, *, albanian: bool, latin_script: bool, glossary: frozenset[str]
+) -> tuple[str, int, int]:
+    fixes = stripped_fixes = 0
+    parts = _VERBATIM_RE.split(normalize_text(text))
+    for index in range(0, len(parts), 2):
+        part, _ = dehyphenate_text(parts[index], is_albanian=albanian)
+        if latin_script:
+            # The shared cleaner trims around ornaments. Keep whitespace at protected span boundaries.
+            leading = part[:len(part) - len(part.lstrip())]
+            trailing = part[len(part.rstrip()):]
+            cleaned, removed = strip_stray_non_latin_artifacts(part.strip())
+            if removed:
+                part = leading + cleaned + trailing
+        if albanian:
+            # Preserve the book's confirmed names and vocabulary during deterministic cleanup.
+            part, count = _restore_stripped_albanian(part, glossary)
+            stripped_fixes += count
+            fixes += count
+            part, count = normalize_albanian_diacritics(part, protected_words=glossary)
+            fixes += count
+
+            def _repair_glyph(match: re.Match[str]) -> str:
+                if match[0].lower() in glossary:
+                    return match[0]
+                return "LL" + match[2] if match[2] else "ll" + match[1]
+
+            part, count = _HOMOGLYPH_RE.subn(_repair_glyph, part)
+            fixes += count
+        parts[index] = part
+    return "".join(parts).strip(), fixes, stripped_fixes
+
+
+def _lexicon_glossary(stage3_data: dict[str, Any]) -> frozenset[str]:
+    lexicon = stage3_data.get("author_lexicon", {})
+    metadata = stage3_data.get("metadata", {})
+    protected = set(GEG_DIALECT_WORDS | PROTECTED_LOANWORDS)
+    for field in ("author", "translator", "editor", "proofreader_lektor", "publisher"):
+        protected.update(word.lower() for word in _WORD_RE.findall(str(metadata.get(field) or "")))
+    for kind in ("proper_names", "domain_terms", "archaic_or_dialect_forms"):
+        for term in lexicon.get(kind, []):
+            if isinstance(term, str):
+                protected.update(word.lower() for word in _WORD_RE.findall(normalize_text(term)))
+    return frozenset(protected)
+
+
+def _patch_candidates(
+    fused_pages: list[dict[str, Any]],
+    conflicts: set[str],
+    glossary: frozenset[str],
+    cancel_event: threading.Event | None,
+) -> dict[str, dict[str, str]]:
+    candidates: dict[str, dict[str, str]] = {}
+    for page in fused_pages:
+        _check_cancelled(cancel_event)
+        # Mask protected spans before sampling too, so their words never enter the prompt.
+        text = _VERBATIM_RE.sub(" ", page["text"])
+        words = list(_WORD_RE.finditer(text))
+        for idx, match in enumerate(words):
+            word = match[0]
+            key = word.lower()
+            if key in candidates or key in glossary or len(word) > 48 or not word.isalpha():
+                continue
+            if key not in conflicts and not suspicious_word_reason(word, after_lowercase_or_comma=True):
+                continue
+            start = max(0, min(idx - 4, len(words) - 10))
+            context = " ".join(m[0][:48] for m in words[start:start + 10])
+            candidates[key] = {"word": word, "ctx": context}
+    return candidates
+
+
+def _resolve_patches(
+    candidates: dict[str, dict[str, str]],
+    glossary: frozenset[str],
+    client: OllamaClient,
+    deadline: float,
+    progress_callback: Callable[[int, int, str], None] | None,
+    cancel_event: threading.Event | None,
 ) -> tuple[dict[str, str], int, int, int, int]:
-    """Resolve conflict spans in bounded <=800-word batches via Ollama with 45s timeout fallback.
-
-    Returns ``(resolved_map, resolved_by_llm_count, batches_run, timed_out_chunks, vetoed_word_diff)``.
-    """
-    resolved: dict[str, str] = {}
-    if not conflicts:
-        return resolved, 0, 0, 0, 0
-
-    # Group conflicts into bounded batches <= MAX_WORDS_PER_BATCH words.
-    batches: list[list[dict[str, Any]]] = []
-    cur_batch: list[dict[str, Any]] = []
-    cur_words = 0
-    for item in conflicts:
-        item_words = len(item["vision"].split()) + len(item["mlx"].split()) + len(item.get("context", "").split())
-        if cur_batch and (cur_words + item_words > MAX_WORDS_PER_BATCH or len(cur_batch) >= 24):
-            batches.append(cur_batch)
-            cur_batch = []
-            cur_words = 0
-        cur_batch.append(item)
-        cur_words += max(1, item_words)
-    if cur_batch:
-        batches.append(cur_batch)
-
-    lex_terms = (
-        list(author_lexicon.get("proper_names", [])[:20])
-        + list(author_lexicon.get("domain_terms", [])[:20])
-        + list(author_lexicon.get("archaic_or_dialect_forms", [])[:15])
-    )
-    lex_line = ", ".join(lex_terms) if lex_terms else "(none)"
-
-    resolved_llm = 0
-    timed_out_chunks = 0
-    vetoed_word_diff = 0
-    batches_run = 0
-
-    for b_idx, batch in enumerate(batches, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise ConversionCancelled("Conversion cancelled during Stage 4 ROVER resolution.")
+    # Reserve time for validated patches to be applied and written to the checkpoint.
+    request_deadline = deadline - 1.0
+    entries = list(candidates.items())[:MAX_BATCHES * MAX_WORDS_PER_BATCH]
+    total = (len(entries) + MAX_WORDS_PER_BATCH - 1) // MAX_WORDS_PER_BATCH
+    patches: dict[str, str] = {}
+    batches_run = timed_out = vetoed_word_diff = vetoed_edits = 0
+    for batch_index, offset in enumerate(range(0, len(entries), MAX_WORDS_PER_BATCH), start=1):
+        _check_cancelled(cancel_event)
+        remaining = request_deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        batch = {
+            str(idx): (key, item)
+            for idx, (key, item) in enumerate(entries[offset:offset + MAX_WORDS_PER_BATCH], start=1)
+        }
+        detail = f"Stage 4 · Patch batch {batch_index}/{total}"
         if progress_callback is not None:
-            progress_callback(b_idx, len(batches), "stage4_rover")
-
-        if client is None:
-            for item in batch:
-                fb = _choose_best_ocr_fallback(item["vision"], item["mlx"])
-                if item.get("kind") == "albanian_diacritic":
-                    fb, _ = _restore_stripped_albanian_fallback(fb)
-                resolved[item["id"]] = fb
-            continue
-
+            progress_callback(batch_index, total, f"{detail} ({len(patches)} words fixed)")
+        prompt = json.dumps({idx: item for idx, (_, item) in batch.items()}, ensure_ascii=False, separators=(",", ":"))
+        remaining = request_deadline - time.perf_counter()
+        if remaining <= 0:
+            break
         batches_run += 1
-        items_payload = [
-            {
-                "id": it["id"],
-                "vision": it["vision"],
-                "mlx": it["mlx"],
-                "context": it.get("context", ""),
-            }
-            for it in batch
-        ]
-        prompt = (
-            f"Author lexicon (preserve exact spellings & foreign quotes): {lex_line}\n\n"
-            f"Resolve these OCR conflicts with MINIMAL edits (fix ONLY OCR typos, Albanian ë/ç, broken hyphens; "
-            f"NEVER alter Latin/English/French/German terms or rewrite prose) and return JSON "
-            f"{{\"resolutions\": {{\"<id>\": \"<clean>\"}}}}:\n"
-            + "\n".join(
-                f"- id={it['id']} | Vision=\"{it['vision']}\" | MLX=\"{it['mlx']}\" | Context=\"{it['context']}\""
-                for it in items_payload
-            )
-        )
-        resp = client.chat_json(
+        response = client.chat_json(
             prompt,
             system=_ROVER_SYSTEM_PROMPT,
-            timeout=STAGE4_TIMEOUT_SECONDS,
+            timeout=min(STAGE4_TIMEOUT_SECONDS, remaining),
             temperature=STAGE4_TEMPERATURE,
             num_ctx=STAGE4_NUM_CTX,
-            max_retries=1,
+            num_predict=512,
+            max_retries=0,
+            wall_clock=True,
+            keep_alive=0 if batch_index == total else 30,
         )
+        _check_cancelled(cancel_event)
         if client.last_timed_out:
-            timed_out_chunks += 1
-
-        res_dict = resp.get("resolutions") if isinstance(resp, dict) else None
-        if not isinstance(res_dict, dict):
-            res_dict = resp if isinstance(resp, dict) else {}
-
-        for item in batch:
-            cand = res_dict.get(item["id"])
-            fallback = _choose_best_ocr_fallback(item["vision"], item["mlx"])
-            if item.get("kind") == "albanian_diacritic":
-                fallback, _ = _restore_stripped_albanian_fallback(fallback)
-            if isinstance(cand, str) and cand.strip():
-                cand_clean = normalize_text(cand).strip()
-                # Guard 2: Anti-Hallucination 5% Word-Diff Guard
-                if passes_word_diff_guard(cand_clean, item["vision"], item["mlx"], max_ratio=0.05):
-                    resolved[item["id"]] = cand_clean
-                    resolved_llm += 1
+            timed_out += 1
+        if isinstance(response, dict) and time.perf_counter() < request_deadline:
+            for idx, (key, item) in batch.items():
+                value = response.get(idx)
+                if not isinstance(value, str):
                     continue
-                vetoed_word_diff += 1
-            resolved[item["id"]] = fallback
-
-    return resolved, resolved_llm, batches_run, timed_out_chunks, vetoed_word_diff
+                replacement = normalize_text(value).strip()
+                word = item["word"]
+                if replacement.lower() == key:
+                    continue
+                # Guard 2: The patch format strengthens the existing 5% word-count lock.
+                if not passes_word_diff_guard(replacement, word) or len(replacement.split()) != 1:
+                    vetoed_word_diff += 1
+                    continue
+                if not _WORD_RE.fullmatch(replacement) or not replacement.isalpha():
+                    vetoed_edits += 1
+                    continue
+                replacement = _match_case(word, replacement.lower())
+                verdict = veto_word_replacement(word, replacement, flagged=True, protected_glossary=glossary)
+                if "reason" in verdict:
+                    vetoed_edits += 1
+                    continue
+                patches[key] = replacement.lower()
+        if progress_callback is not None:
+            progress_callback(batch_index, total, f"{detail} ({len(patches)} words fixed)")
+        if client.last_timed_out or client.last_error:
+            break
+    return patches, batches_run, timed_out, vetoed_word_diff, vetoed_edits
 
 
 def run_stage4_rover_fusion(
@@ -297,152 +336,98 @@ def run_stage4_rover_fusion(
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Execute Stage 4 (ROVER Alignment + Noisy-Channel Conflict Resolution) and write `stage4_fused.md`."""
+    """Clean the draft, resolve unique suspect words, and write the fused Markdown."""
     t0 = time.perf_counter()
+    deadline = t0 + STAGE4_BUDGET_SECONDS
     ram_during_stage4_mb = get_free_ram_mb()
+    mlx_pages = stage2_data.get("pages", {})
+    lang = str(stage3_data.get("metadata", {}).get("language") or "sq").lower()
+    albanian = albanian_fix and lang.startswith(("sq", "bilingual"))
+    latin_script = lang.startswith(("sq", "en", "bilingual"))
+    glossary = _lexicon_glossary(stage3_data)
+    fused_pages = []
+    conflicts: set[str] = set()
+    rover_conflicts = consensus_words = diacritics_repaired = stripped_fixes = 0
 
-    pages = stage1_data.get("pages", [])
-    mlx_pages: dict[str, dict[str, Any]] = stage2_data.get("pages", {})
-    author_lexicon: dict[str, Any] = stage3_data.get("author_lexicon", {})
-    lang = str(stage3_data.get("metadata", {}).get("language") or "sq")
-    is_albanian = lang.lower().startswith("sq")
-
-    client: OllamaClient | None = None
-    if use_ollama:
-        if ollama_client is not None:
-            client = ollama_client
-        else:
-            st = detect_ollama_status()
-            if st.get("available") and st.get("model"):
-                client = OllamaClient(model=st["model"])
-
-    page_plans: list[dict[str, Any]] = []
-    all_conflicts: list[dict[str, Any]] = []
-    total_consensus_words = 0
-    total_diacritics_repaired = 0
-    conflict_seq = 0
-
-    for p in pages:
-        if cancel_event is not None and cancel_event.is_set():
-            raise ConversionCancelled("Conversion cancelled during Stage 4 alignment.")
-        pno = int(p.get("page", 1))
-        vision_draft = str(p.get("draft_text") or "").strip()
-        mlx_entry = mlx_pages.get(str(pno))
-        mlx_text = str(mlx_entry.get("text") or "").strip() if isinstance(mlx_entry, dict) else ""
-
-        if mlx_text and vision_draft:
-            aligned = align_rover_sequences(vision_draft, mlx_text)
-            total_consensus_words += aligned["consensus_words"]
-            segs = aligned["segments"]
-            for idx, seg in enumerate(segs):
-                if seg["type"] == "conflict":
-                    conflict_seq += 1
-                    cid = f"p{pno}_c{conflict_seq}"
-                    prev_ctx = segs[idx - 1]["text"][-40:] if idx > 0 and segs[idx - 1]["type"] == "consensus" else ""
-                    next_ctx = segs[idx + 1]["text"][:40] if idx + 1 < len(segs) and segs[idx + 1]["type"] == "consensus" else ""
-                    seg["id"] = cid
-                    all_conflicts.append(
-                        {
-                            "id": cid,
-                            "page": pno,
-                            "vision": seg["vision"],
-                            "mlx": seg["mlx"],
-                            "context": f"{prev_ctx} [...] {next_ctx}".strip(),
-                        }
-                    )
-            page_plans.append({"page": pno, "mode": "rover", "segments": segs, "blocks": p.get("blocks", [])})
-        else:
-            # High-confidence Stage 1 Vision page:
-            # Guard 1: Even when Vision confidence > 0.90, flag stripped Albanian forms for Stage 4 verification.
-            txt = vision_draft
-            if albanian_fix and is_albanian and txt:
-                txt, d_fixes = normalize_albanian_diacritics(txt)
-                total_diacritics_repaired += d_fixes
-            if albanian_fix and is_albanian and txt and STRIPPED_ALBANIAN_RE.search(txt):
-                paras = re.split(r"(\n\s*\n)", txt)
-                segs: list[dict[str, Any]] = []
-                for part in paras:
-                    if not part or part.isspace():
-                        segs.append({"type": "raw", "text": part})
-                    elif STRIPPED_ALBANIAN_RE.search(part):
-                        conflict_seq += 1
-                        cid = f"p{pno}_sq{conflict_seq}"
-                        segs.append({"type": "conflict", "id": cid, "vision": part, "mlx": part})
-                        all_conflicts.append(
-                            {
-                                "id": cid,
-                                "page": pno,
-                                "kind": "albanian_diacritic",
-                                "vision": part,
-                                "mlx": part,
-                                "context": "Albanian diacritic verification",
-                            }
+    for page in stage1_data.get("pages", []):
+        _check_cancelled(cancel_event)
+        pno = int(page.get("page", 1))
+        vision = str(page.get("draft_text") or "")
+        mlx = str(mlx_pages.get(str(pno), {}).get("text") or "")
+        text, repairs, stripped = _clean_draft(vision or mlx, albanian=albanian, latin_script=latin_script, glossary=glossary)
+        diacritics_repaired += repairs
+        stripped_fixes += stripped
+        if vision and mlx:
+            mlx_clean, _, _ = _clean_draft(mlx, albanian=albanian, latin_script=latin_script, glossary=glossary)
+            vision_words = [m[0].lower() for m in _WORD_RE.finditer(text)]
+            mlx_words = [m[0].lower() for m in _WORD_RE.finditer(mlx_clean)]
+            for tag, i1, i2, j1, j2 in _rover_opcodes(vision_words, mlx_words):
+                if tag == "equal":
+                    consensus_words += i2 - i1
+                else:
+                    rover_conflicts += 1
+                    if tag == "replace" and i2 - i1 == j2 - j1:
+                        # Whole missing or shifted passages offer weak evidence for
+                        # changing individual words. Use only compatible glyph pairs.
+                        conflicts.update(
+                            old for old, new in zip(vision_words[i1:i2], mlx_words[j1:j2])
+                            if len(old) >= 4 and abs(len(old) - len(new)) <= 3
+                            and old not in glossary and is_empirical_ocr_edit(old, new)
                         )
-                    else:
-                        segs.append({"type": "raw", "text": part})
-                        total_consensus_words += len(part.split())
-                page_plans.append({"page": pno, "mode": "diacritic_verify", "segments": segs, "blocks": p.get("blocks", [])})
-            else:
-                total_consensus_words += len(txt.split())
-                page_plans.append({"page": pno, "mode": "vision_fastpath", "text": txt, "blocks": p.get("blocks", [])})
-
-    resolved_map, resolved_llm, batches_run, timed_out_chunks, vetoed_word_diff = _resolve_conflict_batches(
-        all_conflicts,
-        author_lexicon,
-        client,
-        cancel_event=cancel_event,
-        progress_callback=progress_callback,
-    )
-
-    fused_pages: list[dict[str, Any]] = []
-    for plan in page_plans:
-        pno = plan["page"]
-        if plan["mode"] == "rover":
-            pieces: list[str] = []
-            for seg in plan["segments"]:
-                if seg["type"] == "consensus":
-                    pieces.append(seg["text"])
-                else:
-                    pieces.append(resolved_map.get(seg["id"], _choose_best_ocr_fallback(seg["vision"], seg["mlx"])))
-            fused_txt = normalize_text(" ".join(x for x in pieces if x)).strip()
-            if albanian_fix and is_albanian and fused_txt:
-                fused_txt, d_fixes = normalize_albanian_diacritics(fused_txt)
-                total_diacritics_repaired += d_fixes
-        elif plan["mode"] == "diacritic_verify":
-            out_parts: list[str] = []
-            for seg in plan["segments"]:
-                if seg["type"] == "raw":
-                    out_parts.append(seg["text"])
-                else:
-                    rep = resolved_map.get(seg["id"], seg["vision"])
-                    if rep != seg["vision"]:
-                        total_diacritics_repaired += 1
-                    out_parts.append(rep)
-            fused_txt = normalize_text("".join(out_parts)).strip()
         else:
-            fused_txt = plan["text"]
+            consensus_words += len(text.split())
+        # Keep Vision's geometric divisions, footnotes, and Markdown around each word.
+        fused_pages.append({"page": pno, "text": text, "blocks": page.get("blocks", [])})
 
-        fused_pages.append({"page": pno, "text": fused_txt, "blocks": plan["blocks"]})
+    candidates = _patch_candidates(fused_pages, conflicts, glossary, cancel_event)
+    patches: dict[str, str] = {}
+    batches_run = timed_out_chunks = vetoed_word_diff = vetoed_edits = 0
+    if candidates and use_ollama and time.perf_counter() < deadline - 1.0:
+        ir = DocumentIR(blocks=[TextBlock(kind="paragraph", text=p["text"]) for p in fused_pages])
+        glossary |= build_protected_glossary(ir, unverified_words=frozenset(candidates))
+        candidates = {key: item for key, item in candidates.items() if key not in glossary}
+        client = ollama_client
+        if candidates and client is None:
+            status = detect_ollama_status()
+            if status.get("available") and status.get("model"):
+                client = OllamaClient(model=status["model"])
+        if candidates and client is not None:
+            patches, batches_run, timed_out_chunks, vetoed_word_diff, vetoed_edits = _resolve_patches(
+                candidates, glossary, client, deadline, progress_callback, cancel_event
+            )
 
-    fused_md = normalize_text("\n\n".join(fp["text"] for fp in fused_pages if fp["text"])).strip()
+    if patches:
+        def _apply(match: re.Match[str]) -> str:
+            source = match[0]
+            replacement = patches.get(source.lower())
+            return _match_case(source, replacement) if replacement is not None else source
+
+        for page in fused_pages:
+            _check_cancelled(cancel_event)
+            parts = _VERBATIM_RE.split(page["text"])
+            parts[::2] = [_WORD_RE.sub(_apply, part) for part in parts[::2]]
+            page["text"] = "".join(parts)
+
+    conflicts_total = rover_conflicts + len(candidates) + stripped_fixes
+    fused_md = "\n\n".join(p["text"] for p in fused_pages if p["text"])
     checkpoint.save_text(checkpoint.stage4_fused_path, fused_md)
     checkpoint.update_manifest(
         stage4_completed=True,
-        conflicts_total=len(all_conflicts),
+        conflicts_total=conflicts_total,
         timed_out_chunks=timed_out_chunks,
         vetoed_word_diff=vetoed_word_diff,
     )
-
     return {
         "stage": 4,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
-        "consensus_words": total_consensus_words,
-        "conflicts_total": len(all_conflicts),
-        "conflicts_resolved_llm": resolved_llm,
+        "consensus_words": consensus_words,
+        "conflicts_total": conflicts_total,
+        "conflicts_resolved_llm": len(patches),
         "vetoed_word_diff": vetoed_word_diff,
+        "vetoed_edits": vetoed_edits,
         "llm_batches": batches_run,
         "timed_out_chunks": timed_out_chunks,
-        "diacritics_repaired": total_diacritics_repaired,
+        "diacritics_repaired": diacritics_repaired,
         "ram_during_stage4_mb": ram_during_stage4_mb,
         "fused_pages": fused_pages,
         "fused_md": fused_md,

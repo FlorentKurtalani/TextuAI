@@ -17,13 +17,15 @@ from collections import Counter
 from typing import Any, Callable
 
 from backend.cascade.checkpoints import CheckpointManager, get_free_ram_mb
+from backend.cascade.stage2_deep import STRIPPED_ALBANIAN_RE
 from backend.cognitive.comprehension import comprehend_book
 from backend.cognitive.ollama_client import OllamaClient, detect_ollama_status
+from backend.cognitive.suspicious import suspicious_word_reason
 from backend.ir import ConversionCancelled, DocumentIR, DocumentMetadata, TextBlock, detect_language, normalize_text
 from backend.metadata.rename import format_author_sort
 
-STAGE3_TIMEOUT_SECONDS = 45.0
-STAGE3_NUM_CTX = 8192
+STAGE3_TIMEOUT_SECONDS = 35.0
+STAGE3_NUM_CTX = 4096
 STAGE3_TEMPERATURE = 0.15
 
 _DNA_SYSTEM_PROMPT = (
@@ -39,7 +41,7 @@ _DNA_SYSTEM_PROMPT = (
 _PROPER_NOUN_RE = re.compile(r"\b[A-ZËÇÀ-ÖØ-Þ][a-zëçà-öø-ÿ]{2,}(?:\s+[A-ZËÇÀ-ÖØ-Þ][a-zëçà-öø-ÿ]{2,})?\b")
 
 
-def _build_lightweight_book_sample(stage1_data: dict[str, Any], max_chars: int = 9500) -> tuple[str, list[dict[str, Any]]]:
+def _build_lightweight_book_sample(stage1_data: dict[str, Any], max_chars: int = 2800) -> tuple[str, list[dict[str, Any]]]:
     """Select first 10 pages + TOC + up to 4 evenly-spaced body samples + H1/H2 candidates."""
     pages = stage1_data.get("pages", [])
     heading_candidates: list[dict[str, Any]] = []
@@ -62,24 +64,27 @@ def _build_lightweight_book_sample(stage1_data: dict[str, Any], max_chars: int =
                 selected_indices.append(idx)
 
     chunks: list[str] = []
-    used = 0
+    excerpt_chars = (max_chars - 800) // max(1, len(selected_indices))
     for idx in selected_indices:
         p = pages[idx]
         pno = int(p.get("page", idx + 1))
         txt = str(p.get("draft_text") or "").strip()
         if not txt:
             continue
-        snippet = f"=== PAGE {pno} ===\n{txt[:1400]}"
-        if used + len(snippet) > max_chars and chunks:
-            break
-        chunks.append(snippet)
-        used += len(snippet)
+        chunks.append(f"=== PAGE {pno} ===\n{txt[:excerpt_chars]}")
 
     if heading_candidates:
         h_lines = "\n".join(f"- [{h['level']} p.{h['page']}] {h['text']}" for h in heading_candidates[:40])
-        chunks.append(f"=== GEOMETRIC HEADING CANDIDATES ===\n{h_lines}")
+        chunks.append(f"=== GEOMETRIC HEADING CANDIDATES ===\n{h_lines[:480]}")
 
-    return "\n\n".join(chunks), heading_candidates
+    return "\n\n".join(chunks)[:max_chars], heading_candidates
+
+
+def _is_lexicon_term(term: str) -> bool:
+    return all(
+        not (suspicious_word_reason(word, after_lowercase_or_comma=True) or STRIPPED_ALBANIAN_RE.fullmatch(word))
+        for word in re.findall(r"[^\W\d_]+", term)
+    )
 
 
 def _deterministic_dna_fallback(
@@ -137,10 +142,10 @@ def _deterministic_dna_fallback(
     # Mine recurring proper names & domain terms deterministically across Stage 1 draft
     full_draft = "\n".join(str(p.get("draft_text") or "") for p in pages)
     proper_counts = Counter(_PROPER_NOUN_RE.findall(full_draft))
-    proper_names = [w for w, c in proper_counts.most_common(40) if c >= 2 and len(w) >= 3][:25]
+    proper_names = [w for w, c in proper_counts.most_common(40) if c >= 2 and len(w) >= 3 and _is_lexicon_term(w)][:25]
 
     word_counts = Counter(re.findall(r"\b[a-zëç]{6,}\b", full_draft.lower()))
-    domain_terms = [w for w, c in word_counts.most_common(40) if c >= 3][:25]
+    domain_terms = [w for w, c in word_counts.most_common(40) if c >= 3 and _is_lexicon_term(w)][:25]
 
     metadata = {
         "title": intel.title,
@@ -188,6 +193,7 @@ def run_stage3_book_dna(
         raise ConversionCancelled("Conversion cancelled before Stage 3.")
 
     t0 = time.perf_counter()
+    deadline = t0 + STAGE3_TIMEOUT_SECONDS
     ram_during_stage3_mb = get_free_ram_mb()
 
     sample_text, heading_candidates = _build_lightweight_book_sample(stage1_data)
@@ -205,26 +211,36 @@ def run_stage3_book_dna(
 
         if client is not None:
             target_model = client.resolve_model()
-            if target_model:
+            remaining = deadline - time.perf_counter()
+            if target_model and remaining > 0:
+                verified = ", ".join(
+                    f"{key}={value}" for key, value in base_dna["metadata"].items()
+                    if value and key not in ("title", "description")
+                )
                 prompt = (
                     f"Original filename hint: {source_filename}\n\n"
-                    "Analyze these book excerpts and return JSON with:\n"
-                    "1. `metadata`: {\"title\", \"subtitle\", \"author\", \"author_sort\", \"translator\", "
-                    "\"editor\", \"publisher\", \"year\", \"series\", \"language\" (\"sq\" or \"en\"), "
-                    "\"description\" (grounded 2-3 sentences in the book's language)}.\n"
-                    "2. `outline`: array of {\"level\": \"H1\"|\"H2\"|\"H3\", \"title\": \"...\", \"page\": <int>}.\n"
-                    "3. `author_lexicon`: {\"proper_names\": [...], \"domain_terms\": [...], "
-                    "\"archaic_or_dialect_forms\": [...], \"hyphenation_rules\": [...]}.\n\n"
+                    f"Metadata found by the local parser (omit verified fields): {verified or 'none'}\n"
+                    "Return only missing, evidence-backed book DNA. In metadata include title, and "
+                    "a description of at most 18 words in the book's language. Add missing author, "
+                    "subtitle, translator, editor, publisher, year, series, or language (sq/en) only if explicit. "
+                    "In outline include at most two key entries (level, title, page). In author_lexicon include "
+                    "up to two important unfamiliar spellings total (proper_names, domain_terms, "
+                    "archaic_or_dialect_forms). Omit empty fields. Write compact JSON.\n\n"
                     + sample_text
                 )
                 resp = client.chat_json(
                     prompt,
                     system=_DNA_SYSTEM_PROMPT,
-                    timeout=STAGE3_TIMEOUT_SECONDS,
+                    timeout=remaining,
                     temperature=STAGE3_TEMPERATURE,
                     num_ctx=STAGE3_NUM_CTX,
-                    max_retries=1,
+                    max_retries=0,
+                    num_predict=512,
+                    wall_clock=True,
+                    keep_alive=30,
                 )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ConversionCancelled("Conversion cancelled during Stage 3.")
                 timed_out = bool(client.last_timed_out)
                 if isinstance(resp, dict):
                     engine_used = f"ollama:{target_model}"
@@ -269,7 +285,7 @@ def run_stage3_book_dna(
                                     {
                                         "level": lvl,
                                         "title": normalize_text(str(item["title"])).strip(),
-                                        "page": int(item.get("page") or 1),
+                                        "page": item["page"] if isinstance(item.get("page"), int) else 1,
                                     }
                                 )
                         if clean_outline:
@@ -282,7 +298,8 @@ def run_stage3_book_dna(
                             if isinstance(vals, list):
                                 merged = list(dict.fromkeys(
                                     base_dna["author_lexicon"].get(lx_key, [])
-                                    + [normalize_text(str(v)).strip() for v in vals if isinstance(v, str) and v.strip()]
+                                    + [normalize_text(v).strip() for v in vals
+                                       if isinstance(v, str) and v.strip() and _is_lexicon_term(v)]
                                 ))
                                 base_dna["author_lexicon"][lx_key] = merged[:40]
 

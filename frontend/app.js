@@ -1126,7 +1126,11 @@
     if (p.status === "cancelling") {
       metricParts.push(i18n.t("progress.cancelling"));
     } else if (isCascade && p.stage_detail) {
-      metricParts.push(String(p.stage_detail));
+      const detail = String(p.stage_detail);
+      const batch = detail.match(/^Stage 4 · Patch batch (\d+)\/(\d+) \((\d+) words fixed\)$/);
+      metricParts.push(batch ? i18n.t("cascade.patchBatch", {
+        current: batch[1], total: batch[2], fixed: batch[3],
+      }) : detail);
       const eta = Number(p.eta_seconds) || 0;
       if (eta > 0) {
         metricParts.push(i18n.t("progress.eta", { time: formatEstimateSeconds(eta) }));

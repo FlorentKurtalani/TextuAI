@@ -4,7 +4,7 @@ Coordinates:
   Stage 1: Instant Apple Vision Scan + 1D K-Means Geometric Layout (`stage1_vision.json` + `stage1_draft.txt`)
   Stage 2: Confidence-Gated Selective Deep MLX OCR in an isolated child subprocess (`stage2_deep_mlx.json`)
   Stage 3: Book DNA & Noisy-Channel Author Lexicon via Ollama `gemma4:31b` (`stage3_book_dna.json`)
-  Stage 4: ROVER Sequence Alignment + Bayesian Conflict Resolution (`stage4_fused.md`)
+  Stage 4: ROVER Sequence Alignment + unique-word OCR patches (`stage4_fused.md`)
   Stage 5: Hierarchy Assembly into `DocumentIR` + `AI Audit` telemetry + multi-format export readiness.
 """
 
@@ -203,7 +203,7 @@ def _assemble_document_ir(
         },
         {
             "id": "stage4",
-            "name": "Stage 4: ROVER Alignment + Noisy-Channel",
+            "name": "Stage 4: ROVER Alignment & Word Patches",
             "status": "done",
             "engine": dna_engine,
             "detail": (
@@ -226,7 +226,7 @@ def _assemble_document_ir(
         )
     if timed_out_chunks > 0:
         ir.ai_audit.advisory_notes.append(
-            f"{timed_out_chunks} Stage 4 LLM batch(es) timed out at 45s and fell back gracefully to OCR consensus."
+            f"{timed_out_chunks} Stage 4 patch batch(es) timed out. The remaining text kept its deterministic OCR repairs."
         )
     ir.ai_audit.advisory_notes.append(
         f"RAM Isolation verified: before Stage 2 = {stage2_data.get('ram_before_mb', 0):.0f} MB, "
@@ -247,6 +247,7 @@ def run_five_stage_cascade(
     max_pages: int = 0,
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     force_all_mlx: bool = False,
+    default_mode: bool = True,
     albanian_fix: bool = True,
     enable_mlx: bool = True,
     use_ollama: bool = True,
@@ -262,9 +263,23 @@ def run_five_stage_cascade(
     t0 = time.perf_counter()
     book_hash = compute_book_hash(file_bytes, page_range=page_range, max_pages=max_pages)
     ckpt = CheckpointManager(book_hash, work_root=work_root)
-    ckpt.update_manifest(filename=source_filename, page_range=page_range, max_pages=max_pages)
-
     completed_before = ckpt.highest_completed_stage() if resume else 0
+    manifest = ckpt.load_json(ckpt.manifest_path) or {}
+    policy = {
+        "revision": 2,
+        "default_mode": default_mode,
+        "threshold": None if default_mode else confidence_threshold,
+        "force_all_mlx": force_all_mlx and not default_mode,
+        "enable_mlx": enable_mlx,
+        "use_ollama": use_ollama,
+        "albanian_fix": albanian_fix,
+    }
+    if not resume or manifest.get("cascade_policy") != policy:
+        # Retain the Vision draft when changing OCR settings or upgrading from v2.1.0.
+        for path in (ckpt.stage4_fused_path, ckpt.stage3_dna_path, ckpt.stage2_mlx_path):
+            path.unlink(missing_ok=True)
+        completed_before = min(completed_before, 1)
+    ckpt.update_manifest(filename=source_filename, page_range=page_range, max_pages=max_pages, cascade_policy=policy)
 
     def _emit(stage_idx: int, label: str, cur: int, tot: int, detail: str = "") -> None:
         if on_stage_progress is not None:
@@ -304,6 +319,7 @@ def run_five_stage_cascade(
             ckpt,
             confidence_threshold=confidence_threshold,
             force_all_mlx=force_all_mlx,
+            default_mode=default_mode,
             enable_mlx=enable_mlx,
             progress_callback=lambda c, t, _s: _emit(2, "stage2_mlx", c, t, f"Deep MLX {c}/{t}"),
             cancel_event=cancel_event,
@@ -334,7 +350,7 @@ def run_five_stage_cascade(
     if cancel_event is not None and cancel_event.is_set():
         raise ConversionCancelled("Conversion cancelled after Stage 3.")
 
-    # ---------------- STAGE 4 (ROVER Alignment + Noisy-Channel) ----------------
+    # ---------------- STAGE 4 (ROVER Alignment & Word Patches) ----------------
     if completed_before >= 4:
         fused_md = ckpt.load_text(ckpt.stage4_fused_path) or ""
         stage4_data = {
@@ -361,7 +377,7 @@ def run_five_stage_cascade(
             albanian_fix=albanian_fix,
             ollama_client=ollama_client,
             use_ollama=use_ollama,
-            progress_callback=lambda c, t, _s: _emit(4, "stage4_rover", c, t, f"Batch {c}/{t}"),
+            progress_callback=lambda c, t, detail: _emit(4, "stage4_rover", c, t, detail),
             cancel_event=cancel_event,
         )
         _emit(4, "stage4_rover", 1, 1, f"{stage4_data['conflicts_total']} conflicts")

@@ -11,7 +11,7 @@
     * year == "2000"
     * grounded non-empty description
     * `Camc` is NOT promoted to a heading (`H1`/`H2`/`##`).
-- `/api/health` reports `version == "2.1.0"`.
+- `/api/health` reports `version == "2.1.1"`.
 """
 
 from __future__ import annotations
@@ -106,4 +106,4 @@ def test_v210_health_version():
     client = TestClient(app)
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json()["version"] == "2.1.0"
+    assert resp.json()["version"] == "2.1.1"

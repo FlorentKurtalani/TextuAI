@@ -303,7 +303,9 @@ def _normalize_token_diacritics(token: str) -> tuple[str, int]:
     return token.translate(_OCR_E_TRANSLATE), fixes
 
 
-def normalize_albanian_diacritics(text: str) -> tuple[str, int]:
+def normalize_albanian_diacritics(
+    text: str, *, protected_words: frozenset[str] = frozenset()
+) -> tuple[str, int]:
     """Normalize OCR-confused `e` accents (`è, é, ê, ẽ, ē, ė, ę, ě, ĕ` -> `ë`) and `ğ`/`Ğ` -> `ç`/`Ç`.
 
     Strictly protects IPA/phonetic brackets (`/.../` and `[...]`) and common foreign
@@ -330,6 +332,8 @@ def normalize_albanian_diacritics(text: str) -> tuple[str, int]:
         def _replace_word(match: re.Match[str]) -> str:
             nonlocal total_fixes
             tok = match.group(0)
+            if tok.lower() in protected_words:
+                return tok
             fixed, count = _normalize_token_diacritics(tok)
             total_fixes += count
             return fixed

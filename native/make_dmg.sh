@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-APP_BUNDLE="/Applications/TextuAI.app"
+APP_BUNDLE="${TEXTUAI_APP_BUNDLE:-/Applications/TextuAI.app}"
 DIST_DIR="${REPO_DIR}/dist"
 DMG_PATH="${DIST_DIR}/TextuAI-AppleSilicon.dmg"
 
@@ -17,15 +17,16 @@ fi
 
 mkdir -p "${DIST_DIR}"
 STAGE_DIR="$(mktemp -d /tmp/textuai_dmg_stage.XXXXXX)"
-trap 'rm -rf "${STAGE_DIR}"' EXIT
+TEMP_DMG="${STAGE_DIR}.dmg"
+trap 'rm -rf "${STAGE_DIR}"; rm -f "${TEMP_DMG}"' EXIT
 
-echo "==> Staging TextuAI-AppleSilicon.dmg (Volume: TextuAI 2.1.0)..."
+echo "==> Staging TextuAI-AppleSilicon.dmg (Volume: TextuAI 2.1.1)..."
 cp -a "${APP_BUNDLE}" "${STAGE_DIR}/TextuAI.app"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
 cat > "${STAGE_DIR}/LEXO_PARA_INSTALIMIT.txt" <<'EOF'
 ======================================================================
-TextuAI 2.1.0 — Studio Lokale e Dokumenteve & AI OCR për Apple Silicon
+TextuAI 2.1.1 — Studio Lokale e Dokumenteve & AI OCR për Apple Silicon
 Vibe coded by Florent Kurtalani · Built with Antigravity
 ======================================================================
 
@@ -78,21 +79,21 @@ ENGLISH — Quick Install Guide (4 Steps)
    Vibe coded by Florent Kurtalani · Built with Antigravity
 EOF
 
-rm -f "${DMG_PATH}"
 echo "==> Creating compressed UDZO disk image ${DMG_PATH}..."
 /usr/bin/hdiutil create \
-    -volname "TextuAI 2.1.0" \
+    -volname "TextuAI 2.1.1" \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \
     -imagekey zlib-level=6 \
-    "${DMG_PATH}"
+    "${TEMP_DMG}"
 
+mv -f "${TEMP_DMG}" "${DMG_PATH}"
 DMG_SIZE="$(du -sh "${DMG_PATH}" | awk '{print $1}')"
 DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 echo ""
 echo "============================================"
-echo "  Shareable DMG ready (TextuAI 2.1.0)"
+echo "  Shareable DMG ready (TextuAI 2.1.1)"
 echo "============================================"
 echo "  Path    : ${DMG_PATH}"
 echo "  Size    : ${DMG_SIZE}"

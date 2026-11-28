@@ -82,15 +82,11 @@ def test_guard2_and_guard7_five_percent_word_diff_guard_and_foreign_quote_prompt
         def chat_json(self, prompt: str, system: str = "", **kwargs: Any) -> dict[str, Any]:
             # Guard 7: Verify system prompt preserves Latin/English/French/German foreign quotes
             assert "Latin, English, French, or German" in system
-            return {
-                "resolutions": {
-                    "p1_c1": "Ky eshte nje rishkrim krejtesisht i shpikur me shume fjale shtese qe kalon kufirin prej pese perqind."
-                }
-            }
+            return {"1": "Ky eshte nje rishkrim krejtesisht i shpikur me shume fjale shtese."}
 
     ckpt = CheckpointManager("guard2test", work_root=tmp_path)
-    stage1 = {"pages": [{"page": 1, "draft_text": "Kultura e veğantë e autenticitetit.", "blocks": []}]}
-    stage2 = {"pages": {"1": {"page": 1, "text": "Kultura e veçantë e autenticitetit."}}}
+    stage1 = {"pages": [{"page": 1, "draft_text": "Kultura diatektikë e veğantë e autenticitetit.", "blocks": []}]}
+    stage2 = {"pages": {"1": {"page": 1, "text": "Kultura diatektikë e veçantë e autenticitetit."}}}
     res = run_stage4_rover_fusion(
         stage1,
         stage2,

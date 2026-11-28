@@ -54,7 +54,7 @@ from backend.updater import check_for_updates, download_and_install_update
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -275,7 +275,8 @@ def _run_conversion_sync(
     if suffix not in SUPPORTED_INPUT_EXTENSIONS:
         raise ValueError(f"Unsupported input file type '{suffix or 'unknown'}'.")
 
-    use_five_stage = (umode == "default" or pmode == "cascade") and suffix == ".pdf"
+    custom_force_mlx = umode == "custom" and force_all_mlx and ocr_mode.lower() != "off"
+    use_five_stage = (umode == "default" or pmode == "cascade" or custom_force_mlx) and suffix == ".pdf"
 
     active_run_id = run_id.strip() or uuid.uuid4().hex[:12]
     initial_engine = (
@@ -314,9 +315,10 @@ def _run_conversion_sync(
                 page_range=page_range,
                 max_pages=max_pages,
                 confidence_threshold=max(0.50, min(0.99, float(confidence_threshold))),
-                force_all_mlx=bool(force_all_mlx),
+                force_all_mlx=custom_force_mlx,
+                default_mode=umode == "default",
                 albanian_fix=bool(albanian_diacritic_fix),
-                enable_mlx=(ocr_mode.lower() != "vision" and ocr_mode.lower() != "off"),
+                enable_mlx=custom_force_mlx or ocr_mode.lower() not in ("vision", "off"),
                 use_ollama=True,
                 resume=bool(resume),
                 on_stage_progress=lambda s_idx, s_lbl, cur, tot, det: progress_store.update_cascade_stage(

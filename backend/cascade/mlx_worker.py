@@ -56,6 +56,13 @@ def main(argv: list[str] | None = None) -> int:
         model_manager.active_model_id = model_id
 
     results: dict[str, dict[str, Any]] = {}
+    payload = {
+        "stage": 2,
+        "worker_pid": os.getpid(),
+        "model_id": model_manager.active_model_id,
+        "pages": results,
+    }
+    partial_path = output_path.with_suffix(".tmp")
     doc = pymupdf.open(str(pdf_path))
     try:
         for idx, item in enumerate(targets, start=1):
@@ -81,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
                     "elapsed_ms": int((time.perf_counter() - t0) * 1000),
                     "error": str(exc),
                 }
+            partial_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            partial_path.replace(output_path)
             print(f"PROGRESS {idx}/{len(targets)} page={logical_p}", flush=True)
     finally:
         doc.close()
@@ -92,14 +101,6 @@ def main(argv: list[str] | None = None) -> int:
             pass
         gc.collect()
 
-    payload = {
-        "stage": 2,
-        "worker_pid": os.getpid(),
-        "model_id": model_manager.active_model_id,
-        "pages": results,
-    }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

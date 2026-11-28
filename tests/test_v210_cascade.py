@@ -82,7 +82,7 @@ def test_stage2_confidence_gated_scoring():
     }
     sc_clean = score_page_uncertainty(clean_page, confidence_threshold=0.88)
     sc_noisy = score_page_uncertainty(noisy_page, confidence_threshold=0.88)
-    sc_forced = score_page_uncertainty(clean_page, confidence_threshold=0.88, force_all_mlx=True)
+    sc_forced = score_page_uncertainty(clean_page, confidence_threshold=0.88, force_all_mlx=True, default_mode=False)
 
     assert sc_clean["route_to_mlx"] is False
     assert sc_noisy["route_to_mlx"] is True
@@ -110,6 +110,7 @@ def test_stage4_rover_alignment_and_zero_hang_timeout_fallback(tmp_path: Path):
             *,
             timeout: float = 45.0,
             max_retries: int = 1,
+            wall_clock: bool = False,
         ) -> dict[str, Any] | None:
             captured_payloads.append({"endpoint": endpoint, "payload": payload, "timeout": timeout, "max_retries": max_retries})
             self.last_timed_out = True
@@ -121,7 +122,7 @@ def test_stage4_rover_alignment_and_zero_hang_timeout_fallback(tmp_path: Path):
         "pages": [
             {
                 "page": 1,
-                "draft_text": "Kultura moderne e autenticitetit lind nga një ideal moral i veğantë.",
+                "draft_text": "Kultura moderne e autenticitetit lind nga një ideal moral diatektikë i veğantë.",
                 "blocks": [],
             }
         ]
@@ -130,7 +131,7 @@ def test_stage4_rover_alignment_and_zero_hang_timeout_fallback(tmp_path: Path):
         "pages": {
             "1": {
                 "page": 1,
-                "text": "Kultura moderne e autenticitetit lind nga një ideal moral i veçantë.",
+                "text": "Kultura moderne e autenticitetit lind nga një ideal moral diatektikë i veçantë.",
             }
         }
     }
@@ -150,10 +151,10 @@ def test_stage4_rover_alignment_and_zero_hang_timeout_fallback(tmp_path: Path):
     assert len(captured_payloads) >= 1
     req_meta = captured_payloads[0]
     assert req_meta["payload"]["think"] is False
-    assert req_meta["payload"]["options"]["num_ctx"] == 8192
-    assert req_meta["payload"]["options"]["temperature"] == 0.15
-    assert req_meta["timeout"] == 45.0
-    assert req_meta["max_retries"] == 1
+    assert req_meta["payload"]["options"]["num_ctx"] == 4096
+    assert req_meta["payload"]["options"]["temperature"] == 0.0
+    assert req_meta["timeout"] == 30.0
+    assert req_meta["max_retries"] == 0
     assert res["timed_out_chunks"] == 1
     assert "veçantë" in res["fused_md"]
 

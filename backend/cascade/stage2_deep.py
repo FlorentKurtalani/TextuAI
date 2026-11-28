@@ -1,7 +1,7 @@
 """Stage 2 — Confidence-Gated Selective Deep MLX OCR (Isolated Worker Subprocess).
 
 Computes a per-page uncertainty score from Stage 1 Vision confidences + Albanian OCR noise
-heuristics, routes ONLY low-confidence pages (typically 15–30%, or all pages if `force_all_mlx`)
+heuristics, routes at most 15% of pages in Default mode (or all scanned pages in Custom mode)
 to `backend.cascade.mlx_worker` in an isolated child OS process, waits for complete process exit
 so macOS reclaims 100% of MLX unified RAM, and writes `stage2_deep_mlx.json`.
 """
@@ -12,6 +12,7 @@ import gc
 import json
 import os
 import re
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -21,13 +22,17 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.cascade.checkpoints import CheckpointManager, get_free_ram_mb
+from backend.cognitive.suspicious import strip_outer_punctuation, suspicious_word_reason
 from backend.ir import ConversionCancelled
 from backend.ocr.mlx_ocr import model_manager
 
 DEFAULT_CONFIDENCE_THRESHOLD = 0.88
 
-_ALBANIAN_NOISE_RE = re.compile(r"[ěĕėèéêẽğćčşţł]|(?<=\s)[J1I][a-zëç]{2,}|\uFFFD")
-_BROKEN_HYPHEN_RE = re.compile(r"[A-Za-zëçËÇ]-\s+[a-zëç]")
+DEFAULT_VISION_CONFIDENCE = 0.72
+DEFAULT_MLX_BUDGET_SECONDS = 15.0
+_MIN_EXTRACTED_CHARS = 30
+_MAX_SUSPICIOUS_RATIO = 0.08
+
 # Guard 1: Common stripped Albanian diacritic forms (flagged even when Vision confidence > 0.90)
 STRIPPED_ALBANIAN_RE = re.compile(
     r"\b(?:eshte|cdo|nje|shume|tjeter|njerez\w*|shqiperi\w*|ceshtj\w*)\b",
@@ -35,58 +40,107 @@ STRIPPED_ALBANIAN_RE = re.compile(
 )
 
 
+def _has_table(page: dict[str, Any], lines: list[dict[str, Any]]) -> bool:
+    if page.get("has_table") or any(
+        entry.get("tag") == "TABLE" or entry.get("kind") == "table"
+        for entry in [*lines, *page.get("blocks", [])]
+    ):
+        return True
+
+    # A scan has no PDF table metadata. Look for repeated rows of separately
+    # recognized cells with consistent left edges and a visible column gap.
+    boxes = sorted(
+        (line["bbox"] for line in lines if line.get("bbox")),
+        key=lambda box: box[1] + box[3] / 2,
+    )
+    rows: list[list[list[float]]] = []
+    for box in boxes:
+        if rows:
+            first = rows[-1][0]
+            if abs(box[1] + box[3] / 2 - first[1] - first[3] / 2) < min(first[3], box[3]) / 2:
+                rows[-1].append(box)
+                continue
+        rows.append([box])
+
+    column_pairs: list[tuple[float, float, int]] = []
+    for row in rows:
+        row.sort(key=lambda box: box[0])
+        for left, right in zip(row, row[1:]):
+            if right[0] - (left[0] + left[2]) < 0.02:
+                continue
+            for index, (x1, x2, count) in enumerate(column_pairs):
+                if abs(left[0] - x1) < 0.025 and abs(right[0] - x2) < 0.025:
+                    if count >= 2:
+                        return True
+                    column_pairs[index] = (x1, x2, count + 1)
+                    break
+            else:
+                column_pairs.append((left[0], right[0], 1))
+    return False
+
+
 def score_page_uncertainty(
     page_data: dict[str, Any],
     *,
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     force_all_mlx: bool = False,
+    default_mode: bool = True,
 ) -> dict[str, Any]:
-    """Compute a deterministic uncertainty score for a Stage 1 page and decide MLX / Stage 4 routing."""
+    """Score extraction quality and identify pages eligible for an MLX re-read."""
     lines = page_data.get("lines", [])
-    is_ocr = bool(page_data.get("is_ocr", False))
-    if not lines:
-        return {
-            "page": page_data.get("page"),
-            "mean_confidence": 1.0,
-            "low_conf_ratio": 0.0,
-            "noise_hits": 0,
-            "stripped_albanian_hits": 0,
-            "needs_diacritic_verify": False,
-            "route_to_mlx": False,
-            "reasons": [],
-        }
-
-    confs = [float(ln.get("confidence", 1.0)) for ln in lines]
-    mean_conf = sum(confs) / len(confs)
-    low_conf_lines = sum(1 for c in confs if c < confidence_threshold)
-    low_conf_ratio = low_conf_lines / len(confs)
-
-    joined = "\n".join(str(ln.get("text", "")) for ln in lines)
-    noise_hits = len(_ALBANIAN_NOISE_RE.findall(joined)) + len(_BROKEN_HYPHEN_RE.findall(joined))
+    threshold = DEFAULT_VISION_CONFIDENCE if default_mode else confidence_threshold
+    confs = [float(line.get("confidence", 1.0)) for line in lines]
+    mean_conf = (
+        float(page_data["vision_confidence"])
+        if "vision_confidence" in page_data else (sum(confs) / len(confs) if confs else 1.0)
+    )
+    low_conf_ratio = sum(c < threshold for c in confs) / max(1, len(confs))
+    joined = "\n".join(str(line.get("text", "")) for line in lines) or str(page_data.get("draft_text") or "")
     stripped_albanian_hits = len(STRIPPED_ALBANIAN_RE.findall(joined))
-    footnote_lines = sum(1 for ln in lines if ln.get("tag") == "FOOTNOTE")
+    words = [strip_outer_punctuation(token)[1] for token in joined.split()]
+    words = [word for word in words if word]
+    noise_hits = sum(
+        bool(suspicious_word_reason(word, after_lowercase_or_comma=True) or STRIPPED_ALBANIAN_RE.fullmatch(word))
+        for word in words
+    )
+    suspicious_ratio = noise_hits / max(1, len(words))
+    extracted_chars = len(joined.strip())
+    table_detected = _has_table(page_data, lines)
 
     reasons: list[str] = []
-    if is_ocr:
-        if force_all_mlx:
+    if page_data.get("is_ocr"):
+        if force_all_mlx and not default_mode:
             reasons.append("force_all_mlx")
-        if mean_conf < confidence_threshold:
-            reasons.append(f"mean_conf<{confidence_threshold:.2f} ({mean_conf:.2f})")
-        if low_conf_ratio >= 0.25:
+        if mean_conf < threshold:
+            reasons.append(f"mean_conf<{threshold:.2f} ({mean_conf:.2f})")
+        if extracted_chars < _MIN_EXTRACTED_CHARS:
+            reasons.append(f"extracted_chars={extracted_chars}")
+        if suspicious_ratio > _MAX_SUSPICIOUS_RATIO:
+            reasons.append(f"suspicious_words={suspicious_ratio:.0%}")
+        if table_detected:
+            reasons.append("table")
+        if not default_mode and low_conf_ratio >= 0.25:
             reasons.append(f"low_conf_lines={low_conf_ratio:.0%}")
-        if noise_hits >= 2:
-            reasons.append(f"albanian_noise={noise_hits}")
-        if footnote_lines >= 3 and mean_conf < min(0.95, confidence_threshold + 0.05):
-            reasons.append(f"dense_footnotes={footnote_lines}")
 
+    # Rank by severity across different signals, independent of PDF order.
+    severity = (
+        max(0.0, threshold - mean_conf) / threshold
+        + max(0, _MIN_EXTRACTED_CHARS - extracted_chars) / _MIN_EXTRACTED_CHARS
+        + max(0.0, suspicious_ratio - _MAX_SUSPICIOUS_RATIO)
+        + (0.25 if table_detected else 0.0)
+    )
     return {
         "page": page_data.get("page"),
         "mean_confidence": round(mean_conf, 4),
         "low_conf_ratio": round(low_conf_ratio, 4),
         "noise_hits": noise_hits,
+        "extracted_chars": extracted_chars,
+        "suspicious_word_ratio": suspicious_ratio,
+        "table_detected": table_detected,
         "stripped_albanian_hits": stripped_albanian_hits,
         "needs_diacritic_verify": stripped_albanian_hits > 0,
         "route_to_mlx": bool(reasons),
+        "severity": severity,
         "reasons": reasons,
     }
 
@@ -99,6 +153,7 @@ def run_stage2_deep_mlx(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     force_all_mlx: bool = False,
     enable_mlx: bool = True,
+    default_mode: bool = True,
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -107,27 +162,30 @@ def run_stage2_deep_mlx(
     ram_before_mb = get_free_ram_mb()
 
     pages = stage1_data.get("pages", [])
-    scores: list[dict[str, Any]] = []
-    flagged_targets: list[dict[str, Any]] = []
-
-    for p in pages:
-        sc = score_page_uncertainty(
-            p,
+    scores = [
+        score_page_uncertainty(
+            page,
             confidence_threshold=confidence_threshold,
             force_all_mlx=force_all_mlx,
+            default_mode=default_mode,
         )
-        scores.append(sc)
-        if sc["route_to_mlx"]:
-            flagged_targets.append(
-                {
-                    "logical_page": int(p["page"]),
-                    "pdf_page_index": int(p["pdf_page_index"]),
-                    "half": str(p.get("half") or "full"),
-                }
-            )
+        for page in pages
+    ]
+    eligible = [(score, page) for score, page in zip(scores, pages) if score["route_to_mlx"]]
+    selected = eligible
+    if default_mode:
+        selected = sorted(eligible, key=lambda entry: entry[0]["severity"], reverse=True)[:len(pages) * 15 // 100]
+    flagged_targets = [
+        {"logical_page": int(page["page"]), "pdf_page_index": int(page["pdf_page_index"]), "half": page.get("half") or "full"}
+        for _, page in selected
+    ]
+    routed = {target["logical_page"] for target in flagged_targets}
+    for score in scores:
+        score["selected_for_mlx"] = score["page"] in routed
 
     mlx_ready = bool(
-        enable_mlx
+        flagged_targets
+        and enable_mlx
         and model_manager.is_mlx_available()
         and any(m.get("downloaded") for m in model_manager.list_models())
     )
@@ -137,7 +195,7 @@ def run_stage2_deep_mlx(
     skipped_reason = ""
 
     if not flagged_targets:
-        skipped_reason = "all_pages_high_confidence"
+        skipped_reason = "default_page_cap" if eligible else "all_pages_high_confidence"
     elif not mlx_ready:
         skipped_reason = "mlx_model_not_downloaded"
     else:
@@ -169,7 +227,8 @@ def run_stage2_deep_mlx(
             if progress_callback is not None:
                 progress_callback(0, len(flagged_targets), "stage2_mlx")
 
-            proc = subprocess.Popen(
+            deadline = t0 + DEFAULT_MLX_BUDGET_SECONDS if default_mode else float("inf")
+            with subprocess.Popen(
                 [
                     sys.executable,
                     "-m",
@@ -180,52 +239,48 @@ def run_stage2_deep_mlx(
                     str(tmp_out),
                 ],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                stderr=subprocess.DEVNULL,
                 env=env,
-            )
-            worker_pid = proc.pid
-
-            # Stream progress lines non-blockingly while honoring immediate cancel_event.
-            completed_count = 0
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5.0)
-                    except subprocess.TimeoutExpired:
+            ) as proc:
+                worker_pid = proc.pid
+                assert proc.stdout is not None
+                pending = b""
+                try:
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(proc.stdout, selectors.EVENT_READ)
+                        while proc.poll() is None:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise ConversionCancelled("Conversion cancelled during Stage 2 MLX OCR.")
+                            remaining = deadline - time.perf_counter()
+                            if remaining <= 0:
+                                skipped_reason = "mlx_stage_timeout"
+                                break
+                            if not selector.select(timeout=min(0.1, remaining)):
+                                continue
+                            chunk = os.read(proc.stdout.fileno(), 4096)
+                            if not chunk:
+                                selector.unregister(proc.stdout)
+                                continue
+                            *chunks, pending = (pending + chunk).split(b"\n")
+                            for line in chunks:
+                                match = re.search(rb"PROGRESS\s+(\d+)/(\d+)", line)
+                                if match and progress_callback is not None:
+                                    progress_callback(int(match[1]), len(flagged_targets), "stage2_mlx")
+                finally:
+                    if proc.poll() is None:
                         proc.kill()
-                        proc.wait(timeout=2.0)
-                    raise ConversionCancelled("Conversion cancelled during Stage 2 MLX OCR.")
+                    worker_exit_code = proc.wait()
 
-                if proc.stdout is not None:
-                    line = proc.stdout.readline()
-                    if line:
-                        m_prog = re.search(r"PROGRESS\s+(\d+)/(\d+)", line)
-                        if m_prog:
-                            completed_count = int(m_prog.group(1))
-                            if progress_callback is not None:
-                                progress_callback(completed_count, len(flagged_targets), "stage2_mlx")
-                        continue
-
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.15)
-
-            worker_exit_code = proc.returncode
-            if worker_exit_code == 0 and tmp_out.is_file():
-                worker_data = json.loads(tmp_out.read_text(encoding="utf-8"))
-                mlx_pages = worker_data.get("pages", {})
-            else:
+            # The worker publishes complete OCR pages atomically, including before a timeout.
+            if tmp_out.stat().st_size:
+                mlx_pages = json.loads(tmp_out.read_text(encoding="utf-8")).get("pages", {})
+            if worker_exit_code and not skipped_reason:
                 skipped_reason = f"mlx_worker_exit_{worker_exit_code}"
         finally:
             tmp_manifest.unlink(missing_ok=True)
             tmp_out.unlink(missing_ok=True)
+            tmp_out.with_suffix(".tmp").unlink(missing_ok=True)
             gc.collect()
-            # Brief OS settle so unified RAM pages freed by child exit register cleanly in vm_stat.
-            time.sleep(0.35)
 
     ram_after_mb = get_free_ram_mb()
     routed_pct = round((len(flagged_targets) / max(1, len(pages))) * 100.0, 1)
@@ -233,8 +288,8 @@ def run_stage2_deep_mlx(
     payload: dict[str, Any] = {
         "stage": 2,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
-        "confidence_threshold": confidence_threshold,
-        "force_all_mlx": force_all_mlx,
+        "confidence_threshold": DEFAULT_VISION_CONFIDENCE if default_mode else confidence_threshold,
+        "force_all_mlx": force_all_mlx and not default_mode,
         "total_pages": len(pages),
         "routed_pages": [t["logical_page"] for t in flagged_targets],
         "routed_count": len(flagged_targets),

@@ -152,6 +152,8 @@ def _is_empirical_ocr_substitution(a: str, b: str) -> bool:
         return False
     if (a, b) in OCR_CONFUSION_PAIRS:
         return True
+    if a.isupper() and b.isupper() and (a.lower(), b.lower()) in OCR_CONFUSION_PAIRS:
+        return True
     if len(a) > 1 or len(b) > 1:
         if (a.lower(), b.lower()) in _MULTI_CHAR_PAIR_SET:
             return True
@@ -174,7 +176,7 @@ def _coalesce_opcodes(
     return merged
 
 
-def _is_empirical_ocr_edit(src: str, dst: str) -> bool:
+def is_empirical_ocr_edit(src: str, dst: str) -> bool:
     """Return True if EVERY character edit transforming ``src`` into ``dst`` is an empirical OCR fix."""
     s = normalize_text(src)
     d = normalize_text(dst)
@@ -227,6 +229,31 @@ def _match_case(source: str, target: str) -> str:
     if source[0].isupper() and (len(source) == 1 or source[1:].islower()):
         return target[0].upper() + target[1:]
     return target
+
+
+def veto_word_replacement(
+    original: str,
+    replacement: str,
+    *,
+    flagged: bool,
+    protected_glossary: set[str] | frozenset[str],
+    raw_token: str | None = None,
+) -> dict[str, Any]:
+    """Check the shared EditVeto gates for a proposed single-word correction."""
+    low = original.lower()
+    if low in protected_glossary or low in GEG_DIALECT_WORDS or low in PROTECTED_LOANWORDS or is_ipa_token(raw_token or original):
+        return {"reason": "protected_glossary"}
+    if not flagged:
+        return {"reason": "not_flagged_suspicious"}
+    max_dist = 3 if len(original) >= 10 else 2
+    if abs(len(original) - len(replacement)) > max_dist:
+        return {"reason": "edit_distance_exceeded"}
+    distance = levenshtein_distance(original, replacement)
+    if distance > max_dist:
+        return {"reason": "edit_distance_exceeded", "distance": distance}
+    if not is_empirical_ocr_edit(original, replacement):
+        return {"reason": "non_ocr_substitution"}
+    return {"distance": distance}
 
 
 def apply_edit_veto(
@@ -368,23 +395,6 @@ def apply_edit_veto(
 
             low_ocr = c_ocr.lower()
 
-            # Gate 1: Protected glossary / Geg dialect / Foreign loanword / IPA span.
-            if (
-                low_ocr in protected_lower
-                or low_ocr in GEG_DIALECT_WORDS
-                or low_ocr in PROTECTED_LOANWORDS
-                or is_ipa_token(w_ocr)
-            ):
-                vetoed_edits.append(
-                    {
-                        "original": c_ocr,
-                        "proposed": c_llm,
-                        "reason": "protected_glossary",
-                        "page": page,
-                    }
-                )
-                continue
-
             # Gate 2: Word must be flagged suspicious (or carry an OCR char / visual capital glitch).
             prev_word = ocr_words[w_idx - 1] if w_idx > 0 else ""
             after_lower_or_comma = bool(
@@ -403,41 +413,12 @@ def apply_edit_veto(
                 or has_non_albanian_ocr_char(c_ocr)
                 or is_visual_capital_glitch(c_ocr, after_lowercase_or_comma=after_lower_or_comma)
             )
-            if not is_susp:
+            verdict = veto_word_replacement(
+                c_ocr, c_llm, flagged=is_susp, protected_glossary=protected_lower, raw_token=w_ocr
+            )
+            if "reason" in verdict:
                 vetoed_edits.append(
-                    {
-                        "original": c_ocr,
-                        "proposed": c_llm,
-                        "reason": "not_flagged_suspicious",
-                        "page": page,
-                    }
-                )
-                continue
-
-            # Gate 3: Strict Levenshtein edit-distance bound.
-            max_dist = 3 if len(c_ocr) >= 10 else 2
-            dist = levenshtein_distance(c_ocr, c_llm)
-            if dist > max_dist:
-                vetoed_edits.append(
-                    {
-                        "original": c_ocr,
-                        "proposed": c_llm,
-                        "reason": "edit_distance_exceeded",
-                        "distance": dist,
-                        "page": page,
-                    }
-                )
-                continue
-
-            # Gate 4: Every character change must belong to the Empirical OCR Visual Confusion Matrix.
-            if not _is_empirical_ocr_edit(c_ocr, c_llm):
-                vetoed_edits.append(
-                    {
-                        "original": c_ocr,
-                        "proposed": c_llm,
-                        "reason": "non_ocr_substitution",
-                        "page": page,
-                    }
+                    {"original": c_ocr, "proposed": c_llm, **verdict, "page": page}
                 )
                 continue
 
@@ -447,7 +428,7 @@ def apply_edit_veto(
                 {
                     "original": c_ocr,
                     "corrected": c_llm,
-                    "distance": dist,
+                    "distance": verdict["distance"],
                     "page": page,
                 }
             )

@@ -316,6 +316,22 @@ def _is_protected_word(core: str) -> bool:
     return low in GEG_DIALECT_WORDS or low in PROTECTED_LOANWORDS
 
 
+def suspicious_word_reason(core: str, *, after_lowercase_or_comma: bool = False) -> str | None:
+    if not core or _is_protected_word(core):
+        return None
+    if has_stray_non_latin_char(core):
+        return "stray_non_latin_ornament"
+    if has_non_albanian_ocr_char(core):
+        return "non_albanian_ocr_char"
+    if is_visual_capital_glitch(core, after_lowercase_or_comma=after_lowercase_or_comma):
+        return "mid_sentence_capital_glitch"
+    if core.lower() in KNOWN_OCR_CONFUSIONS:
+        return "known_ocr_confusion"
+    if _has_impossible_consonant_cluster(core):
+        return "impossible_consonant_cluster"
+    return None
+
+
 def detect_suspicious_spans(ir: DocumentIR) -> dict[int, list[dict[str, Any]]]:
     """Layer 1: Scan `ir.blocks` and flag suspicious OCR tokens/lines per block index.
 
@@ -356,11 +372,6 @@ def detect_suspicious_spans(ir: DocumentIR) -> dict[int, list[dict[str, Any]]]:
                         prev_word_raw = tok
                         continue
 
-                    # Strictly protect authentic Geg dialect words and foreign loanwords.
-                    if _is_protected_word(core):
-                        prev_word_raw = tok
-                        continue
-
                     prev_stripped = prev_word_raw.rstrip()
                     after_lower_or_comma = bool(
                         prev_stripped
@@ -373,17 +384,7 @@ def detect_suspicious_spans(ir: DocumentIR) -> dict[int, list[dict[str, Any]]]:
                         )
                     )
 
-                    reason: str | None = None
-                    if has_stray_non_latin_char(core):
-                        reason = "stray_non_latin_ornament"
-                    elif has_non_albanian_ocr_char(core):
-                        reason = "non_albanian_ocr_char"
-                    elif is_visual_capital_glitch(core, after_lowercase_or_comma=after_lower_or_comma):
-                        reason = "mid_sentence_capital_glitch"
-                    elif core.lower() in KNOWN_OCR_CONFUSIONS:
-                        reason = "known_ocr_confusion"
-                    elif _has_impossible_consonant_cluster(core):
-                        reason = "impossible_consonant_cluster"
+                    reason = suspicious_word_reason(core, after_lowercase_or_comma=after_lower_or_comma)
 
                     if reason is not None:
                         findings.append(
@@ -422,7 +423,7 @@ def detect_suspicious_spans(ir: DocumentIR) -> dict[int, list[dict[str, Any]]]:
     return suspicious
 
 
-def build_protected_glossary(ir: DocumentIR) -> set[str]:
+def build_protected_glossary(ir: DocumentIR, *, unverified_words: frozenset[str] = frozenset()) -> set[str]:
     """Build per-book Protected Glossary of clean terms that `EditVeto` must never alter.
 
     Includes:
@@ -505,7 +506,7 @@ def build_protected_glossary(ir: DocumentIR) -> set[str]:
                     clean_word_counts[low] += 1
 
     for word, count in clean_word_counts.items():
-        if count >= 2:
+        if count >= 2 and word not in unverified_words:
             glossary.add(word)
 
     return glossary

@@ -13,7 +13,7 @@ BIN_DIR="${NATIVE_DIR}/bin"
 VENV_PYTHON="${REPO_DIR}/.venv/bin/python"
 
 APP_NAME="TextuAI"
-APP_BUNDLE="/Applications/${APP_NAME}.app"
+APP_BUNDLE="${TEXTUAI_APP_BUNDLE:-/Applications/${APP_NAME}.app}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
@@ -240,9 +240,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.0</string>
+    <string>2.1.1</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -381,10 +381,12 @@ codesign --force --sign - "${APP_BUNDLE}"
 touch "${APP_BUNDLE}"
 
 # 8. Create 1-click workspace launcher symlink
-if [ -L "${LAUNCHER_LINK}" ] || [ -e "${LAUNCHER_LINK}" ]; then
-    rm -rf "${LAUNCHER_LINK}"
+if [ "${APP_BUNDLE}" = "/Applications/${APP_NAME}.app" ]; then
+    if [ -L "${LAUNCHER_LINK}" ] || [ -e "${LAUNCHER_LINK}" ]; then
+        rm -rf "${LAUNCHER_LINK}"
+    fi
+    ln -s "${APP_BUNDLE}" "${LAUNCHER_LINK}"
 fi
-ln -s "${APP_BUNDLE}" "${LAUNCHER_LINK}"
 
 # 9. Strict Portability Check (zero hardcoded user home paths)
 if grep -rnI "${HOME}" "${RUNTIME_DIR}" "${CONTENTS_DIR}/Info.plist" >/dev/null 2>&1; then
@@ -402,7 +404,9 @@ echo "============================================"
 echo "  ${APP_NAME}.app build complete (Portable)"
 echo "============================================"
 echo "  App bundle : ${APP_BUNDLE} (${TOTAL_SIZE})"
-echo "  Launcher   : ${LAUNCHER_LINK} -> ${APP_BUNDLE}"
+if [ "${APP_BUNDLE}" = "/Applications/${APP_NAME}.app" ]; then
+    echo "  Launcher   : ${LAUNCHER_LINK} -> ${APP_BUNDLE}"
+fi
 echo "  Binary     : ${APP_BIN_SIZE} (arm64 Cocoa + WKWebView)"
 echo "  Icon       : ${ICON_SIZE} (AppIcon.icns)"
 echo "  Vision OCR : ${VISION_STATUS}"
