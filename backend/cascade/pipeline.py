@@ -29,6 +29,7 @@ _MD_H1_RE = re.compile(r"^#\s+(.+)$")
 _MD_H2_RE = re.compile(r"^##\s+(.+)$")
 _MD_H3_RE = re.compile(r"^###\s+(.+)$")
 _MD_QUOTE_RE = re.compile(r"^>\s+(.+)$")
+_MD_FOOTNOTE_RE = re.compile(r"^\[\^(\d+)\]:\s*(.+)$")
 
 
 def _assemble_document_ir(
@@ -68,12 +69,15 @@ def _assemble_document_ir(
             m2 = _MD_H2_RE.match(chunk)
             m3 = _MD_H3_RE.match(chunk)
             mq = _MD_QUOTE_RE.match(chunk)
+            mfn = _MD_FOOTNOTE_RE.match(chunk)
             if m1:
                 blocks.append(TextBlock(kind="heading", level=1, text=m1.group(1).strip(), page=pno, is_ocr=True))
             elif m2:
                 blocks.append(TextBlock(kind="heading", level=2, text=m2.group(1).strip(), page=pno, is_ocr=True))
             elif m3:
                 blocks.append(TextBlock(kind="heading", level=3, text=m3.group(1).strip(), page=pno, is_ocr=True))
+            elif mfn:
+                blocks.append(TextBlock(kind="footnote", text=f"[{mfn.group(1)}] {mfn.group(2).strip()}", page=pno, is_ocr=True))
             elif mq:
                 blocks.append(TextBlock(kind="footnote", text=mq.group(1).strip(), page=pno, is_ocr=True))
             else:

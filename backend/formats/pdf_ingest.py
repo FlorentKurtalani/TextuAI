@@ -450,18 +450,84 @@ def _render_page_for_ocr(page: pymupdf.Page) -> bytes | None:
     return _render_clip_for_ocr(page, clip=None)
 
 
+def find_adaptive_spine_split_ratio(
+    page: pymupdf.Page,
+    *,
+    min_ratio: float = 0.40,
+    max_ratio: float = 0.60,
+) -> float:
+    """Locate the minimum-ink vertical projection valley inside the 40%–60% horizontal band.
+
+    Prevents blind 50% center cuts from slicing text on off-center photographed 2-page spreads.
+    Returns a split ratio in ``[min_ratio, max_ratio]`` (defaulting to ``0.50`` on failure).
+    """
+    rect = page.rect
+    w = float(rect.width)
+    if w <= 0:
+        return 0.50
+    try:
+        scale = min(1.0, 320.0 / w)
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(scale, scale),
+            colorspace=pymupdf.csGRAY,
+            alpha=False,
+        )
+        pw = int(pix.width)
+        ph = int(pix.height)
+        if pw < 20 or ph < 20:
+            return 0.50
+        samples = pix.samples
+        y_start = int(ph * 0.08)
+        y_end = max(y_start + 1, int(ph * 0.92))
+        x_start = max(1, int(pw * min_ratio))
+        x_end = min(pw - 1, int(pw * max_ratio))
+        if x_end <= x_start:
+            return 0.50
+
+        # Compute per-column ink density (count of dark pixels < 210)
+        col_ink: list[int] = []
+        for x in range(x_start, x_end + 1):
+            ink = 0
+            for y in range(y_start, y_end, 2):
+                if samples[y * pw + x] < 210:
+                    ink += 1
+            col_ink.append(ink)
+
+        # Smooth with a 5-px window to ignore single-pixel speckles and find the true gutter valley
+        best_idx = len(col_ink) // 2
+        best_score = float("inf")
+        center_x = pw * 0.50
+        for i in range(len(col_ink)):
+            lo = max(0, i - 2)
+            hi = min(len(col_ink), i + 3)
+            smoothed = sum(col_ink[lo:hi]) / float(hi - lo)
+            # Tiny center tie-breaker when multiple columns have identical zero ink
+            x_abs = x_start + i
+            tie_break = abs(x_abs - center_x) * 1e-4
+            score = smoothed + tie_break
+            if score < best_score:
+                best_score = score
+                best_idx = i
+
+        return max(min_ratio, min(max_ratio, (x_start + best_idx) / float(pw)))
+    except Exception:
+        return 0.50
+
+
 def _render_page_halves_for_ocr(page: pymupdf.Page) -> list[tuple[bytes, float, float]]:
     """Render a scanned page for OCR, auto-splitting landscape 2-page spreads into Left then Right.
 
+    Uses adaptive minimum-ink vertical projection in the 40%–60% band to find the true spine.
     Returns a list of `(png_bytes, logical_width, logical_height)` tuples (empty if blank).
     """
     rect = page.rect
     w = float(rect.width)
     h = float(rect.height)
     if _is_landscape_spread(w, h):
-        mid_x = rect.x0 + (w / 2.0)
-        left_rect = pymupdf.Rect(rect.x0, rect.y0, mid_x, rect.y1)
-        right_rect = pymupdf.Rect(mid_x, rect.y0, rect.x1, rect.y1)
+        split_ratio = find_adaptive_spine_split_ratio(page)
+        split_x = rect.x0 + (w * split_ratio)
+        left_rect = pymupdf.Rect(rect.x0, rect.y0, split_x, rect.y1)
+        right_rect = pymupdf.Rect(split_x, rect.y0, rect.x1, rect.y1)
         halves: list[tuple[bytes, float, float]] = []
         left_png = _render_clip_for_ocr(page, clip=left_rect)
         if left_png is not None:

@@ -28,6 +28,11 @@ DEFAULT_CONFIDENCE_THRESHOLD = 0.88
 
 _ALBANIAN_NOISE_RE = re.compile(r"[ěĕėèéêẽğćčşţł]|(?<=\s)[J1I][a-zëç]{2,}|\uFFFD")
 _BROKEN_HYPHEN_RE = re.compile(r"[A-Za-zëçËÇ]-\s+[a-zëç]")
+# Guard 1: Common stripped Albanian diacritic forms (flagged even when Vision confidence > 0.90)
+STRIPPED_ALBANIAN_RE = re.compile(
+    r"\b(?:eshte|cdo|nje|shume|tjeter|njerez\w*|shqiperi\w*|ceshtj\w*)\b",
+    re.IGNORECASE,
+)
 
 
 def score_page_uncertainty(
@@ -36,7 +41,7 @@ def score_page_uncertainty(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     force_all_mlx: bool = False,
 ) -> dict[str, Any]:
-    """Compute a deterministic uncertainty score for a Stage 1 page and decide MLX routing."""
+    """Compute a deterministic uncertainty score for a Stage 1 page and decide MLX / Stage 4 routing."""
     lines = page_data.get("lines", [])
     is_ocr = bool(page_data.get("is_ocr", False))
     if not lines:
@@ -45,6 +50,8 @@ def score_page_uncertainty(
             "mean_confidence": 1.0,
             "low_conf_ratio": 0.0,
             "noise_hits": 0,
+            "stripped_albanian_hits": 0,
+            "needs_diacritic_verify": False,
             "route_to_mlx": False,
             "reasons": [],
         }
@@ -56,6 +63,7 @@ def score_page_uncertainty(
 
     joined = "\n".join(str(ln.get("text", "")) for ln in lines)
     noise_hits = len(_ALBANIAN_NOISE_RE.findall(joined)) + len(_BROKEN_HYPHEN_RE.findall(joined))
+    stripped_albanian_hits = len(STRIPPED_ALBANIAN_RE.findall(joined))
     footnote_lines = sum(1 for ln in lines if ln.get("tag") == "FOOTNOTE")
 
     reasons: list[str] = []
@@ -76,6 +84,8 @@ def score_page_uncertainty(
         "mean_confidence": round(mean_conf, 4),
         "low_conf_ratio": round(low_conf_ratio, 4),
         "noise_hits": noise_hits,
+        "stripped_albanian_hits": stripped_albanian_hits,
+        "needs_diacritic_verify": stripped_albanian_hits > 0,
         "route_to_mlx": bool(reasons),
         "reasons": reasons,
     }

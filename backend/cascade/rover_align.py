@@ -30,25 +30,91 @@ STAGE4_TEMPERATURE = 0.15
 MAX_WORDS_PER_BATCH = 800
 
 _ROVER_SYSTEM_PROMPT = (
-    "You are a precision OCR conflict resolver using a Noisy-Channel Bayesian prior from the book's author lexicon. "
-    "You are given short OCR conflict items where Vision OCR (A) and Deep MLX OCR (B) disagree, or where an Albanian "
-    "diacritic (ë/ç) is uncertain. Pick or minimally repair ONLY the OCR error while preserving the author's exact "
-    "wording, dialect, and proper names from the lexicon. NEVER paraphrase or summarize. "
+    "You are a strict minimal-edit OCR conflict & Albanian diacritic resolver conditioned on the book's author lexicon. "
+    "HARD RULES:\n"
+    "1. MINIMAL EDIT DISTANCE ONLY: Fix ONLY obvious OCR character typos, missing Albanian diacritics (`ë`/`ç`), "
+    "and broken hyphens. NEVER modernize archaic/dialectal Albanian (e.g. Geg forms), NEVER paraphrase, and NEVER rewrite prose.\n"
+    "2. WORD COUNT LOCK: Keep the exact same word count (<= 5% deviation max).\n"
+    "3. FOREIGN-QUOTE PRESERVATION: NEVER alter Latin, English, French, or German terms, proper names, or italicized/quoted "
+    "foreign phrases (e.g. `cogito ergo sum`, `Weltanschauung`, `raison d'être`, `status quo`).\n"
     "Return ONLY valid JSON: {\"resolutions\": {\"<id>\": \"<clean_text>\"}}."
 )
 
 _UNCERTAIN_DIACRITIC_RE = re.compile(r"[ěĕėèéêẽğćčşţł]|(?<=\s)[J1][a-zëç]{2,}")
 
+# Guard 1: Common stripped Albanian diacritic forms verified in Stage 4 even when Vision confidence > 0.90
+STRIPPED_ALBANIAN_RE = re.compile(
+    r"\b(?:eshte|cdo|nje|shume|tjeter|njerez\w*|shqiperi\w*|ceshtj\w*)\b",
+    re.IGNORECASE,
+)
+_STRIPPED_ALBANIAN_FALLBACK_MAP: dict[str, str] = {
+    "eshte": "është",
+    "cdo": "çdo",
+    "nje": "një",
+    "shume": "shumë",
+    "tjeter": "tjetër",
+    "njerez": "njerëz",
+    "njerezit": "njerëzit",
+    "njerezve": "njerëzve",
+    "shqiperi": "Shqipëri",
+    "shqiperia": "Shqipëria",
+    "shqiperise": "Shqipërisë",
+    "ceshtje": "çështje",
+    "ceshtja": "çështja",
+    "ceshtjen": "çështjen",
+}
+
+
+def _restore_stripped_albanian_fallback(text: str) -> tuple[str, int]:
+    """Deterministic fallback restoring unambiguous stripped Albanian forms while preserving case."""
+    fixes = 0
+
+    def _sub(m: re.Match[str]) -> str:
+        nonlocal fixes
+        tok = m.group(0)
+        low = tok.lower()
+        repl = _STRIPPED_ALBANIAN_FALLBACK_MAP.get(low)
+        if not repl:
+            return tok
+        fixes += 1
+        if tok.isupper():
+            return repl.upper()
+        if tok[0].isupper():
+            return repl[0].upper() + repl[1:]
+        return repl.lower()
+
+    out = STRIPPED_ALBANIAN_RE.sub(_sub, normalize_text(text))
+    return out, fixes
+
+
+def passes_word_diff_guard(
+    candidate: str,
+    ref_a: str,
+    ref_b: str = "",
+    *,
+    max_ratio: float = 0.05,
+) -> bool:
+    """Guard 2: Reject any Gemma chunk where word count changes by > 5% vs OCR reference."""
+    cand_wc = len(normalize_text(candidate).split())
+    ref_wc = max(len(normalize_text(ref_a).split()), len(normalize_text(ref_b).split()))
+    if ref_wc == 0:
+        return cand_wc == 0
+    if cand_wc == 0:
+        return False
+    if ref_wc < 20:
+        return abs(cand_wc - ref_wc) <= 1
+    return (abs(cand_wc - ref_wc) / float(ref_wc)) <= max_ratio
+
+
+def _tokenize_rover_words(text: str) -> list[str]:
+    """Guard 6: Normalize to word tokens (never raw line index) so skipped headers cannot desync alignment."""
+    return normalize_text(text).split()
+
 
 def align_rover_sequences(vision_text: str, mlx_text: str) -> dict[str, Any]:
-    """Align Stage 1 Vision and Stage 2 Deep MLX word sequences via DP (`SequenceMatcher`).
-
-    Returns structured segments:
-      - `{"type": "consensus", "text": "..."}` (0 LLM tokens needed)
-      - `{"type": "conflict", "vision": "...", "mlx": "..."}` (routed to tie-breaker)
-    """
-    v_words = normalize_text(vision_text).split()
-    m_words = normalize_text(mlx_text).split()
+    """Guard 6: Align Stage 1 Vision and Stage 2 Deep MLX strictly at the normalized word-token level."""
+    v_words = _tokenize_rover_words(vision_text)
+    m_words = _tokenize_rover_words(mlx_text)
     if not v_words and not m_words:
         return {"segments": [], "consensus_words": 0, "conflict_spans": 0}
     if not m_words:
@@ -116,14 +182,14 @@ def _resolve_conflict_batches(
     *,
     cancel_event: threading.Event | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
-) -> tuple[dict[str, str], int, int, int]:
+) -> tuple[dict[str, str], int, int, int, int]:
     """Resolve conflict spans in bounded <=800-word batches via Ollama with 45s timeout fallback.
 
-    Returns ``(resolved_map, resolved_by_llm_count, batches_run, timed_out_chunks)``.
+    Returns ``(resolved_map, resolved_by_llm_count, batches_run, timed_out_chunks, vetoed_word_diff)``.
     """
     resolved: dict[str, str] = {}
     if not conflicts:
-        return resolved, 0, 0, 0
+        return resolved, 0, 0, 0, 0
 
     # Group conflicts into bounded batches <= MAX_WORDS_PER_BATCH words.
     batches: list[list[dict[str, Any]]] = []
@@ -149,6 +215,7 @@ def _resolve_conflict_batches(
 
     resolved_llm = 0
     timed_out_chunks = 0
+    vetoed_word_diff = 0
     batches_run = 0
 
     for b_idx, batch in enumerate(batches, start=1):
@@ -159,7 +226,10 @@ def _resolve_conflict_batches(
 
         if client is None:
             for item in batch:
-                resolved[item["id"]] = _choose_best_ocr_fallback(item["vision"], item["mlx"])
+                fb = _choose_best_ocr_fallback(item["vision"], item["mlx"])
+                if item.get("kind") == "albanian_diacritic":
+                    fb, _ = _restore_stripped_albanian_fallback(fb)
+                resolved[item["id"]] = fb
             continue
 
         batches_run += 1
@@ -173,8 +243,10 @@ def _resolve_conflict_batches(
             for it in batch
         ]
         prompt = (
-            f"Author lexicon (preserve exact spellings): {lex_line}\n\n"
-            f"Resolve these OCR conflicts and return JSON {{\"resolutions\": {{\"<id>\": \"<clean>\"}}}}:\n"
+            f"Author lexicon (preserve exact spellings & foreign quotes): {lex_line}\n\n"
+            f"Resolve these OCR conflicts with MINIMAL edits (fix ONLY OCR typos, Albanian ë/ç, broken hyphens; "
+            f"NEVER alter Latin/English/French/German terms or rewrite prose) and return JSON "
+            f"{{\"resolutions\": {{\"<id>\": \"<clean>\"}}}}:\n"
             + "\n".join(
                 f"- id={it['id']} | Vision=\"{it['vision']}\" | MLX=\"{it['mlx']}\" | Context=\"{it['context']}\""
                 for it in items_payload
@@ -198,17 +270,19 @@ def _resolve_conflict_batches(
         for item in batch:
             cand = res_dict.get(item["id"])
             fallback = _choose_best_ocr_fallback(item["vision"], item["mlx"])
+            if item.get("kind") == "albanian_diacritic":
+                fallback, _ = _restore_stripped_albanian_fallback(fallback)
             if isinstance(cand, str) and cand.strip():
                 cand_clean = normalize_text(cand).strip()
-                # Anti-hallucination length guard: never accept runaway expansion
-                max_ref = max(len(item["vision"]), len(item["mlx"]), 12)
-                if len(cand_clean) <= max_ref * 2 + 24:
+                # Guard 2: Anti-Hallucination 5% Word-Diff Guard
+                if passes_word_diff_guard(cand_clean, item["vision"], item["mlx"], max_ratio=0.05):
                     resolved[item["id"]] = cand_clean
                     resolved_llm += 1
                     continue
+                vetoed_word_diff += 1
             resolved[item["id"]] = fallback
 
-    return resolved, resolved_llm, batches_run, timed_out_chunks
+    return resolved, resolved_llm, batches_run, timed_out_chunks, vetoed_word_diff
 
 
 def run_stage4_rover_fusion(
@@ -278,15 +352,41 @@ def run_stage4_rover_fusion(
                     )
             page_plans.append({"page": pno, "mode": "rover", "segments": segs, "blocks": p.get("blocks", [])})
         else:
-            # High-confidence Stage 1 Vision page (0 MLX, 0 LLM tokens unless noisy diacritics remain)
+            # High-confidence Stage 1 Vision page:
+            # Guard 1: Even when Vision confidence > 0.90, flag stripped Albanian forms for Stage 4 verification.
             txt = vision_draft
             if albanian_fix and is_albanian and txt:
                 txt, d_fixes = normalize_albanian_diacritics(txt)
                 total_diacritics_repaired += d_fixes
-            total_consensus_words += len(txt.split())
-            page_plans.append({"page": pno, "mode": "vision_fastpath", "text": txt, "blocks": p.get("blocks", [])})
+            if albanian_fix and is_albanian and txt and STRIPPED_ALBANIAN_RE.search(txt):
+                paras = re.split(r"(\n\s*\n)", txt)
+                segs: list[dict[str, Any]] = []
+                for part in paras:
+                    if not part or part.isspace():
+                        segs.append({"type": "raw", "text": part})
+                    elif STRIPPED_ALBANIAN_RE.search(part):
+                        conflict_seq += 1
+                        cid = f"p{pno}_sq{conflict_seq}"
+                        segs.append({"type": "conflict", "id": cid, "vision": part, "mlx": part})
+                        all_conflicts.append(
+                            {
+                                "id": cid,
+                                "page": pno,
+                                "kind": "albanian_diacritic",
+                                "vision": part,
+                                "mlx": part,
+                                "context": "Albanian diacritic verification",
+                            }
+                        )
+                    else:
+                        segs.append({"type": "raw", "text": part})
+                        total_consensus_words += len(part.split())
+                page_plans.append({"page": pno, "mode": "diacritic_verify", "segments": segs, "blocks": p.get("blocks", [])})
+            else:
+                total_consensus_words += len(txt.split())
+                page_plans.append({"page": pno, "mode": "vision_fastpath", "text": txt, "blocks": p.get("blocks", [])})
 
-    resolved_map, resolved_llm, batches_run, timed_out_chunks = _resolve_conflict_batches(
+    resolved_map, resolved_llm, batches_run, timed_out_chunks, vetoed_word_diff = _resolve_conflict_batches(
         all_conflicts,
         author_lexicon,
         client,
@@ -308,6 +408,17 @@ def run_stage4_rover_fusion(
             if albanian_fix and is_albanian and fused_txt:
                 fused_txt, d_fixes = normalize_albanian_diacritics(fused_txt)
                 total_diacritics_repaired += d_fixes
+        elif plan["mode"] == "diacritic_verify":
+            out_parts: list[str] = []
+            for seg in plan["segments"]:
+                if seg["type"] == "raw":
+                    out_parts.append(seg["text"])
+                else:
+                    rep = resolved_map.get(seg["id"], seg["vision"])
+                    if rep != seg["vision"]:
+                        total_diacritics_repaired += 1
+                    out_parts.append(rep)
+            fused_txt = normalize_text("".join(out_parts)).strip()
         else:
             fused_txt = plan["text"]
 
@@ -319,6 +430,7 @@ def run_stage4_rover_fusion(
         stage4_completed=True,
         conflicts_total=len(all_conflicts),
         timed_out_chunks=timed_out_chunks,
+        vetoed_word_diff=vetoed_word_diff,
     )
 
     return {
@@ -327,6 +439,7 @@ def run_stage4_rover_fusion(
         "consensus_words": total_consensus_words,
         "conflicts_total": len(all_conflicts),
         "conflicts_resolved_llm": resolved_llm,
+        "vetoed_word_diff": vetoed_word_diff,
         "llm_batches": batches_run,
         "timed_out_chunks": timed_out_chunks,
         "diacritics_repaired": total_diacritics_repaired,
@@ -341,6 +454,8 @@ __all__ = [
     "STAGE4_NUM_CTX",
     "STAGE4_TEMPERATURE",
     "STAGE4_TIMEOUT_SECONDS",
+    "STRIPPED_ALBANIAN_RE",
     "align_rover_sequences",
+    "passes_word_diff_guard",
     "run_stage4_rover_fusion",
 ]

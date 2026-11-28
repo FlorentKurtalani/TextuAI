@@ -45,8 +45,21 @@ _EXPLICIT_H2_RE = re.compile(
     r"^(?:\d{1,2}\.\d{1,2}\.?|[IVXLCDM]{1,5}\.)\s+\S+",
 )
 _FOOTNOTE_CUE_RE = re.compile(
-    r"^(?:[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3}\)?|\d{1,3}[\)\.]\s|\*\s|\[\d{1,3}\]\s)"
+    r"^(?:(?P<sup_num>[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})\)?|(?P<dig_num>\d{1,3})[\)\.]\s|\[(?P<brk_num>\d{1,3})\]\s|\*\s)"
 )
+_SUP_TO_ASCII = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
+
+
+def _format_markdown_footnote(raw_text: str, fallback_idx: int) -> tuple[str, str]:
+    """Convert a bottom-band footnote into canonical Markdown `[^n]: body`."""
+    txt = normalize_text(raw_text).strip()
+    m = _FOOTNOTE_CUE_RE.match(txt)
+    if m:
+        raw_num = m.group("sup_num") or m.group("dig_num") or m.group("brk_num") or str(fallback_idx)
+        num = raw_num.translate(_SUP_TO_ASCII)
+        body = txt[m.end():].strip() or txt
+        return num, f"[^{num}]: {body}"
+    return str(fallback_idx), f"[^{fallback_idx}]: {txt}"
 
 
 def _norm_margin_key(text: str) -> str:
@@ -222,23 +235,38 @@ def analyze_geometric_layout(pages: list[dict[str, Any]]) -> tuple[list[dict[str
         p_copy["lines"] = kept_lines
         filtered_pages.append(p_copy)
 
-    # 3. 1D K-Means clustering on line height `h` to estimate body height vs heading/footnote bands.
-    h_body = statistics.median(all_heights) if all_heights else 0.018
-    dy_body = statistics.median(all_gaps) if all_gaps else 0.008
-    centroids, _ = kmeans_1d(all_heights, k=3)
-    # Use the cluster closest to the median as the canonical body height.
-    if centroids:
-        h_body = min(centroids, key=lambda c: abs(c - h_body))
-    h_body = max(0.006, h_body)
-    dy_body = max(0.004, dy_body)
-
-    # 4. Tag each line as H1, H2, BODY, or FOOTNOTE and group into readable blocks.
+    # 3. PER-PAGE font normalization (Guard 3): compute 1D K-Means & median line height
+    # independently on each page so perspective tilt on photographed pages never misclassifies body text.
     h1_count = 0
     h2_count = 0
     footnote_count = 0
+    cross_page_dehyphenated = 0
+    page_body_heights: list[float] = []
+    page_body_gaps: list[float] = []
+    last_centroids: list[float] = []
+    fn_seq = 0
 
     for p in filtered_pages:
         lines = p["lines"]
+        p_heights = [float(ln["bbox"][3]) for ln in lines]
+        p_gaps = [
+            max(0.0, lines[i]["bbox"][1] - (lines[i - 1]["bbox"][1] + lines[i - 1]["bbox"][3]))
+            for i in range(1, len(lines))
+            if -0.005 <= (lines[i]["bbox"][1] - (lines[i - 1]["bbox"][1] + lines[i - 1]["bbox"][3])) <= 0.15
+        ]
+
+        h_body = statistics.median(p_heights) if p_heights else 0.018
+        dy_body = statistics.median(p_gaps) if p_gaps else 0.008
+        centroids, _ = kmeans_1d(p_heights, k=3)
+        if centroids:
+            h_body = min(centroids, key=lambda c: abs(c - h_body))
+            last_centroids = centroids
+        h_body = max(0.006, h_body)
+        dy_body = max(0.004, dy_body)
+        page_body_heights.append(h_body)
+        page_body_gaps.append(dy_body)
+        p["page_body_height"] = round(h_body, 5)
+
         for i, ln in enumerate(lines):
             txt = ln["text"].strip()
             x, y, w, h = ln["bbox"]
@@ -267,7 +295,10 @@ def analyze_geometric_layout(pages: list[dict[str, Any]]) -> tuple[list[dict[str
             ln["tag"] = tag
             ln["dy_above"] = round(max(0.0, prev_dy), 4)
 
-        # Build clean reflowed blocks for Stage 1 draft
+        # Guard 5: Isolate bottom-band footnotes BEFORE intra-page / cross-page de-hyphenation.
+        body_lines_only = [ln for ln in lines if ln["tag"] != "FOOTNOTE"]
+        footnote_lines_only = [ln for ln in lines if ln["tag"] == "FOOTNOTE"]
+
         blocks: list[dict[str, Any]] = []
         buf_tag: str | None = None
         buf_lines: list[str] = []
@@ -292,7 +323,7 @@ def analyze_geometric_layout(pages: list[dict[str, Any]]) -> tuple[list[dict[str
             buf_lines = []
             buf_confs = []
 
-        for ln in lines:
+        for ln in body_lines_only:
             tag = ln["tag"]
             dy = ln["dy_above"]
             if tag in ("H1", "H2"):
@@ -302,7 +333,6 @@ def analyze_geometric_layout(pages: list[dict[str, Any]]) -> tuple[list[dict[str
                 buf_confs = [ln["confidence"]]
                 _flush()
                 continue
-            # Start new paragraph on tag change or large vertical gap (> 1.85x normal line spacing)
             if buf_tag is not None and (tag != buf_tag or dy > max(dy_body * 1.9, h_body * 0.95)):
                 _flush()
             buf_tag = tag
@@ -310,18 +340,68 @@ def analyze_geometric_layout(pages: list[dict[str, Any]]) -> tuple[list[dict[str
             buf_confs.append(ln["confidence"])
         _flush()
 
-        p["blocks"] = blocks
-        p["draft_text"] = _render_blocks_to_draft(blocks)
+        # Convert isolated footnotes to canonical Markdown `[^n]: ...`
+        md_footnotes: list[dict[str, Any]] = []
+        for fn_ln in footnote_lines_only:
+            fn_seq += 1
+            num, md_fn = _format_markdown_footnote(fn_ln["text"], fn_seq)
+            md_footnotes.append(
+                {
+                    "tag": "FOOTNOTE",
+                    "footnote_id": num,
+                    "text": md_fn,
+                    "mean_confidence": fn_ln["confidence"],
+                }
+            )
+
+        p["body_blocks"] = blocks
+        p["footnotes"] = md_footnotes
+
+    # Guard 5 (continued): Cross-page de-hyphenation strictly across BODY blocks AFTER footnote isolation.
+    for idx in range(len(filtered_pages) - 1):
+        cur_body = filtered_pages[idx].get("body_blocks", [])
+        nxt_body = filtered_pages[idx + 1].get("body_blocks", [])
+        if not cur_body or not nxt_body:
+            continue
+        last_blk = cur_body[-1]
+        first_nxt = nxt_body[0]
+        if last_blk["tag"] != "BODY" or first_nxt["tag"] != "BODY":
+            continue
+        last_txt = last_blk["text"].rstrip()
+        nxt_txt = first_nxt["text"].lstrip()
+        if (
+            last_txt.endswith(("-", "‐", "\u00ad"))
+            and not last_txt.endswith(" -")
+            and nxt_txt
+            and nxt_txt[0].islower()
+        ):
+            m_first = re.match(r"^([^\s]+)(?:\s+(.*))?$", nxt_txt, re.DOTALL)
+            if m_first:
+                tail_word = m_first.group(1)
+                remainder = (m_first.group(2) or "").strip()
+                last_blk["text"] = normalize_text(last_txt[:-1] + tail_word)
+                if remainder:
+                    first_nxt["text"] = remainder
+                else:
+                    nxt_body.pop(0)
+                cross_page_dehyphenated += 1
+
+    for p in filtered_pages:
+        combined_blocks = list(p.get("body_blocks", [])) + list(p.get("footnotes", []))
+        p["blocks"] = combined_blocks
+        p["draft_text"] = _render_blocks_to_draft(combined_blocks)
 
     stats = {
         "stripped_headers": stripped_headers,
         "stripped_page_numbers": stripped_page_numbers,
-        "body_line_height": round(h_body, 5),
-        "body_line_gap": round(dy_body, 5),
-        "kmeans_centroids": [round(c, 5) for c in centroids],
+        "body_line_height": round(statistics.median(page_body_heights), 5) if page_body_heights else 0.018,
+        "body_line_gap": round(statistics.median(page_body_gaps), 5) if page_body_gaps else 0.008,
+        "kmeans_centroids": [round(c, 5) for c in last_centroids],
+        "per_page_normalized": True,
         "h1_candidates": h1_count,
         "h2_candidates": h2_count,
         "footnote_lines": footnote_count,
+        "cross_page_dehyphenated": cross_page_dehyphenated,
     }
     return filtered_pages, stats
 
@@ -352,7 +432,7 @@ def _render_blocks_to_draft(blocks: list[dict[str, Any]]) -> str:
         elif tag == "H2":
             parts.append(f"## {txt}")
         elif tag == "FOOTNOTE":
-            parts.append(f"> {txt}")
+            parts.append(txt if txt.startswith("[^") else f"> {txt}")
         else:
             parts.append(txt)
     return "\n\n".join(parts)
