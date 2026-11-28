@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-2.0.2}"
+VERSION="${1:-2.1.0}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="Hotfix v2.0.2: Clean Ollama model selection (excludes domain-specific 1564/screenplay/coder/embed Modelfiles, prefers gemma4:31b/qwen3.8:27b), strict colophon role separation (Kolana/Series, Translator, Editor, Publisher, grounded Description), native macOS draggable top header bar, short-token garbage heading filter, and 4-step Cognitive Pipeline Checklist in AI Audit."
+RELEASE_NOTES="Release v2.1.0: 5-Stage Cascaded OCR & Book Reconstruction Pipeline with Default/Custom sidebar mode switch, sequential MLX subprocess RAM isolation (zero collision with Ollama gemma4:31b), disk checkpoints with Stop/Resume, 1D K-Means geometric layout analysis, ROVER sequence alignment + Noisy-Channel conflict resolution (think: false, 45s timeout fallback), strict colophon role separation, native draggable top header bar, and 5-stage live progress stepper."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then

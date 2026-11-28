@@ -167,6 +167,14 @@ class RunProgress:
     eta_seconds: float = 0.0
     percent: float = 0.0
     error: str | None = None
+    # v2.1.0 5-Stage Cascade telemetry
+    cascade_mode: bool = False
+    stage_index: int = 0  # 1..5 in cascade mode
+    stage_detail: str = ""
+    draft_ready: bool = False
+    draft_text: str = ""
+    stage3_metadata: dict[str, Any] | None = None
+    book_hash: str = ""
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
     def to_dict(self) -> dict[str, Any]:
@@ -187,6 +195,12 @@ class RunProgress:
             "percent": round(self.percent, 1),
             "elapsed_seconds": round(max(0.0, time.perf_counter() - self.started_at), 1),
             "error": self.error,
+            "cascade_mode": self.cascade_mode,
+            "stage_index": self.stage_index,
+            "stage_detail": self.stage_detail,
+            "draft_ready": self.draft_ready,
+            "stage3_metadata": self.stage3_metadata,
+            "book_hash": self.book_hash,
         }
 
 
@@ -297,6 +311,83 @@ class ProgressStore:
             if run.status == "running":
                 run.status = "cancelling"
             return True
+
+    def update_cascade_stage(
+        self,
+        run_id: str,
+        *,
+        stage_index: int,
+        stage_label: str,
+        current: int,
+        total: int,
+        detail: str = "",
+        book_hash: str = "",
+    ) -> None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return
+            run.cascade_mode = True
+            run.stage_index = max(1, min(5, int(stage_index)))
+            run.stage = stage_label
+            run.stage_detail = detail
+            run.current_page = max(0, int(current))
+            run.total_pages = max(1, int(total))
+            if book_hash:
+                run.book_hash = book_hash
+
+            engine_map = {
+                1: "vision",
+                2: "mlx",
+                3: "ollama",
+                4: "rover+ollama",
+                5: "export",
+            }
+            run.active_engine = engine_map.get(run.stage_index, "cascade")
+
+            # Smooth stage-weighted percentage across the 5 stages
+            stage_bands = {
+                1: (2.0, 25.0),
+                2: (25.0, 55.0),
+                3: (55.0, 70.0),
+                4: (70.0, 93.0),
+                5: (93.0, 99.0),
+            }
+            lo, hi = stage_bands.get(run.stage_index, (2.0, 95.0))
+            frac = min(1.0, float(run.current_page) / float(max(1, run.total_pages)))
+            run.percent = round(lo + (hi - lo) * frac, 1)
+
+            elapsed = max(0.05, time.perf_counter() - run.started_at)
+            if run.percent > 3.0 and run.percent < 99.0:
+                run.eta_seconds = round(elapsed * ((100.0 - run.percent) / run.percent), 1)
+            else:
+                run.eta_seconds = 0.0
+
+    def set_draft(self, run_id: str, draft_text: str) -> None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return
+            run.draft_text = draft_text
+            run.draft_ready = bool(draft_text.strip())
+
+    def get_draft(self, run_id: str) -> dict[str, Any]:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return {"run_id": run_id, "draft_ready": False, "draft_text": ""}
+            return {
+                "run_id": run_id,
+                "draft_ready": run.draft_ready,
+                "draft_text": run.draft_text,
+            }
+
+    def set_stage3_metadata(self, run_id: str, metadata: dict[str, Any]) -> None:
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return
+            run.stage3_metadata = dict(metadata)
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         with self._lock:

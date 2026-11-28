@@ -338,6 +338,30 @@ def _collect_opening_pages(
     return page_texts, dict(page_blocks)
 
 
+_SMALL_TITLE_WORDS = frozenset(
+    {"e", "i", "të", "së", "dhe", "në", "me", "për", "nga", "mbi", "nën", "of", "and", "the", "in", "on", "to"}
+)
+
+
+def _normalize_series_casing(raw: str) -> str:
+    """Convert ALL-CAPS colophon series lines (e.g. `KOLANA E FILOZOFISË...`) to crisp Albanian title case."""
+    cleaned = _collapse_ws(raw)
+    if not cleaned:
+        return ""
+    letters = [ch for ch in cleaned if ch.isalpha()]
+    if letters and all(ch.isupper() for ch in letters):
+        words = cleaned.split(" ")
+        out: list[str] = []
+        for idx, w in enumerate(words):
+            lw = w.lower()
+            if idx > 0 and lw in _SMALL_TITLE_WORDS:
+                out.append(lw)
+            else:
+                out.append(lw[:1].upper() + lw[1:])
+        return " ".join(out)
+    return cleaned
+
+
 def _parse_filename_hints(source_filename: str) -> list[str]:
     """Extract clean title/author candidate fragments from a source filename (e.g. '77-Title - Author.pdf')."""
     if not source_filename:
@@ -955,7 +979,7 @@ def comprehend_book(
         proofreader_lektor=fields.get("proofreader_lektor", ""),
         publisher=fields.get("publisher", ""),
         year=fields.get("year", ""),
-        series=fields.get("series", ""),
+        series=_normalize_series_casing(fields.get("series", "")),
         language=detected_lang,
         genre=fields.get("genre", ""),
         description=final_description,

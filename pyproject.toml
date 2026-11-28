@@ -1,6 +1,6 @@
 [project]
 name = "textuai"
-version = "2.0.2"
+version = "2.1.0"
 description = "100% local Apple Silicon document converter, cleaner, and AI OCR studio"
 requires-python = ">=3.12"
 dependencies = [

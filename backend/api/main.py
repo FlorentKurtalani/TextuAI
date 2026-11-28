@@ -23,6 +23,12 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.jobs import JobRecord, allocate_output_path, job_store, progress_store
+from backend.cascade import (
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    CheckpointManager,
+    compute_book_hash,
+    run_five_stage_cascade,
+)
 from backend.cleaner import clean_albanian_document, clean_document
 from backend.cognitive import detect_ollama_status, run_cognitive_pipeline
 from backend.estimator import estimate_batch, get_hardware_telemetry, recommended_workers
@@ -48,7 +54,7 @@ from backend.updater import check_for_updates, download_and_install_update
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.1.0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -246,10 +252,17 @@ def _run_conversion_sync(
     metadata_override_json: str = "",
     pipeline_mode: str = "fast",
     figure_mode: str = "appendix",
+    ui_mode: str = "custom",
+    confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
+    force_all_mlx: bool = False,
+    resume: bool = True,
 ) -> JobRecord:
     t0 = time.perf_counter()
+    umode = (ui_mode or "custom").strip().lower()
+    if umode not in ("default", "custom"):
+        umode = "custom"
     pmode = (pipeline_mode or "fast").strip().lower()
-    if pmode not in ("fast", "cognitive"):
+    if pmode not in ("fast", "cognitive", "cascade"):
         pmode = "fast"
     fmode = "inline" if (figure_mode or "appendix").strip().lower() == "inline" else "appendix"
     fmt = output_format.lower().strip().lstrip(".")
@@ -262,11 +275,17 @@ def _run_conversion_sync(
     if suffix not in SUPPORTED_INPUT_EXTENSIONS:
         raise ValueError(f"Unsupported input file type '{suffix or 'unknown'}'.")
 
+    use_five_stage = (umode == "default" or pmode == "cascade") and suffix == ".pdf"
+
     active_run_id = run_id.strip() or uuid.uuid4().hex[:12]
     initial_engine = (
-        "digital"
-        if ocr_mode.lower() == "off"
-        else ("vision" if ocr_mode.lower() == "vision" else "mlx")
+        "vision"
+        if use_five_stage
+        else (
+            "digital"
+            if ocr_mode.lower() == "off"
+            else ("vision" if ocr_mode.lower() == "vision" else "mlx")
+        )
     )
     run_state = progress_store.start(
         active_run_id,
@@ -286,93 +305,124 @@ def _run_conversion_sync(
             handle.write(file_bytes)
             tmp_in = Path(handle.name)
 
-        ocr_enabled = ocr_mode.lower() != "off"
-        ocr_callback = None
-        engines_used: list[str] = []
-        fallback_counter: list[int] = []
-        if ocr_enabled:
-            ocr_callback, engines_used = make_ocr_callback(
-                mode=ocr_mode.lower(),
+        if use_five_stage:
+            book_hash = compute_book_hash(file_bytes, page_range=page_range, max_pages=max_pages)
+            cascade_out = run_five_stage_cascade(
+                tmp_in,
+                file_bytes,
+                source_filename=normalize_text(original_filename),
+                page_range=page_range,
+                max_pages=max_pages,
+                confidence_threshold=max(0.50, min(0.99, float(confidence_threshold))),
+                force_all_mlx=bool(force_all_mlx),
+                albanian_fix=bool(albanian_diacritic_fix),
+                enable_mlx=(ocr_mode.lower() != "vision" and ocr_mode.lower() != "off"),
+                use_ollama=True,
+                resume=bool(resume),
+                on_stage_progress=lambda s_idx, s_lbl, cur, tot, det: progress_store.update_cascade_stage(
+                    active_run_id,
+                    stage_index=s_idx,
+                    stage_label=s_lbl,
+                    current=cur,
+                    total=tot,
+                    detail=det,
+                    book_hash=book_hash,
+                ),
+                on_draft_ready=lambda txt: progress_store.set_draft(active_run_id, txt),
+                on_metadata_ready=lambda meta: progress_store.set_stage3_metadata(active_run_id, meta),
                 cancel_event=cancel_event,
-                fallback_counter=fallback_counter,
             )
-
-        def _on_page_progress(cur_page: int, tot_pages: int, stage: str) -> None:
-            eng = engines_used[-1] if engines_used else ("digital" if stage != "ocr" else initial_engine)
-            progress_store.update(
-                active_run_id,
-                current_page=cur_page,
-                total_pages=tot_pages,
-                stage=stage,
-                active_engine=eng,
-                fallback_pages=len(fallback_counter),
-            )
-
-        ir = _call_ingest_file(
-            tmp_in,
-            ocr_callback=ocr_callback,
-            ocr_enabled=ocr_enabled,
-            progress_callback=_on_page_progress,
-            cancel_event=cancel_event,
-            max_pages=max_pages if max_pages > 0 else None,
-            page_range=page_range,
-            use_vision_boxes=(pmode == "cognitive" and ocr_enabled),
-        )
-        if cancel_event.is_set():
-            raise ConversionCancelled("Conversion cancelled by user.")
-
-        ir.figure_mode = fmode
-        ir.ai_audit.mode = pmode
-        ir.metadata.source_filename = normalize_text(original_filename)
-        if engines_used:
-            ir.metadata.ocr_engine_used = "mlx" if "mlx" in engines_used else engines_used[-1]
-        if fallback_counter:
-            ir.clean_stats.ocr_fallback_pages += len(fallback_counter)
-
-        before_text = ir.snapshot_raw()
-
-        progress_store.update(
-            active_run_id,
-            current_page=ir.metadata.page_count or 1,
-            total_pages=ir.metadata.page_count or 1,
-            stage="cleaning",
-            active_engine=ir.metadata.ocr_engine_used if ir.metadata.ocr_engine_used != "none" else "digital",
-            fallback_pages=ir.clean_stats.ocr_fallback_pages,
-        )
-
-        if pmode == "cognitive":
-            if clean_book_text:
-                ir = _call_clean_document(
-                    ir,
-                    enable_polish=mlx_polish,
-                    albanian_fix=False,
-                    ocr_proofread=False,
+            ir = cascade_out["ir"]
+            ir.figure_mode = fmode
+            before_text = cascade_out["before_text"]
+        else:
+            ocr_enabled = ocr_mode.lower() != "off"
+            ocr_callback = None
+            engines_used: list[str] = []
+            fallback_counter: list[int] = []
+            if ocr_enabled:
+                ocr_callback, engines_used = make_ocr_callback(
+                    mode=ocr_mode.lower(),
+                    cancel_event=cancel_event,
+                    fallback_counter=fallback_counter,
                 )
+
+            def _on_page_progress(cur_page: int, tot_pages: int, stage: str) -> None:
+                eng = engines_used[-1] if engines_used else ("digital" if stage != "ocr" else initial_engine)
+                progress_store.update(
+                    active_run_id,
+                    current_page=cur_page,
+                    total_pages=tot_pages,
+                    stage=stage,
+                    active_engine=eng,
+                    fallback_pages=len(fallback_counter),
+                )
+
+            ir = _call_ingest_file(
+                tmp_in,
+                ocr_callback=ocr_callback,
+                ocr_enabled=ocr_enabled,
+                progress_callback=_on_page_progress,
+                cancel_event=cancel_event,
+                max_pages=max_pages if max_pages > 0 else None,
+                page_range=page_range,
+                use_vision_boxes=(pmode == "cognitive" and ocr_enabled),
+            )
+            if cancel_event.is_set():
+                raise ConversionCancelled("Conversion cancelled by user.")
+
+            ir.figure_mode = fmode
+            ir.ai_audit.mode = pmode
+            ir.metadata.source_filename = normalize_text(original_filename)
+            if engines_used:
+                ir.metadata.ocr_engine_used = "mlx" if "mlx" in engines_used else engines_used[-1]
+            if fallback_counter:
+                ir.clean_stats.ocr_fallback_pages += len(fallback_counter)
+
+            before_text = ir.snapshot_raw()
+
             progress_store.update(
                 active_run_id,
                 current_page=ir.metadata.page_count or 1,
                 total_pages=ir.metadata.page_count or 1,
-                stage="cognitive",
-                active_engine="cognitive",
+                stage="cleaning",
+                active_engine=ir.metadata.ocr_engine_used if ir.metadata.ocr_engine_used != "none" else "digital",
                 fallback_pages=ir.clean_stats.ocr_fallback_pages,
             )
-            ir = run_cognitive_pipeline(
-                ir,
-                pdf_path=tmp_in if suffix == ".pdf" else None,
-                enable_mlx_reread=(ocr_enabled and ocr_mode.lower() != "vision"),
-                use_ollama=True,
-                cancel_event=cancel_event,
-            )
-            if clean_book_text and albanian_diacritic_fix:
-                clean_albanian_document(ir, enabled=True)
-        else:
-            if clean_book_text:
-                ir = _call_clean_document(
-                    ir,
-                    enable_polish=mlx_polish,
-                    albanian_fix=albanian_diacritic_fix,
-                    ocr_proofread=ocr_proofread,
+
+            if pmode == "cognitive":
+                if clean_book_text:
+                    ir = _call_clean_document(
+                        ir,
+                        enable_polish=mlx_polish,
+                        albanian_fix=False,
+                        ocr_proofread=False,
+                    )
+                progress_store.update(
+                    active_run_id,
+                    current_page=ir.metadata.page_count or 1,
+                    total_pages=ir.metadata.page_count or 1,
+                    stage="cognitive",
+                    active_engine="cognitive",
+                    fallback_pages=ir.clean_stats.ocr_fallback_pages,
                 )
+                ir = run_cognitive_pipeline(
+                    ir,
+                    pdf_path=tmp_in if suffix == ".pdf" else None,
+                    enable_mlx_reread=(ocr_enabled and ocr_mode.lower() != "vision"),
+                    use_ollama=True,
+                    cancel_event=cancel_event,
+                )
+                if clean_book_text and albanian_diacritic_fix:
+                    clean_albanian_document(ir, enabled=True)
+            else:
+                if clean_book_text:
+                    ir = _call_clean_document(
+                        ir,
+                        enable_polish=mlx_polish,
+                        albanian_fix=albanian_diacritic_fix,
+                        ocr_proofread=ocr_proofread,
+                    )
 
         ir.refresh_language()
 
@@ -663,6 +713,23 @@ async def get_conversion_progress(run_id: str) -> dict[str, Any]:
     return snap
 
 
+@app.get("/api/progress/{run_id}/draft")
+async def get_conversion_draft(run_id: str) -> dict[str, Any]:
+    return progress_store.get_draft(run_id)
+
+
+@app.post("/api/checkpoint/status")
+async def check_checkpoint_status(
+    file: UploadFile = File(...),
+    page_range: str = Form(""),
+    max_pages: int = Form(0),
+) -> dict[str, Any]:
+    raw = await file.read()
+    book_hash = compute_book_hash(raw, page_range=page_range, max_pages=max_pages)
+    ckpt = CheckpointManager(book_hash)
+    return ckpt.status_summary()
+
+
 @app.post("/api/cancel/{run_id}")
 async def cancel_conversion(run_id: str) -> dict[str, Any]:
     progress_store.cancel(run_id)
@@ -889,6 +956,10 @@ async def convert_single(
     metadata_override_json: str = Form(""),
     pipeline_mode: str = Form("fast"),
     figure_mode: str = Form("appendix"),
+    ui_mode: str = Form("custom"),
+    confidence_threshold: float = Form(DEFAULT_CONFIDENCE_THRESHOLD),
+    force_all_mlx: bool = Form(False),
+    resume: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = file.filename or "document.txt"
@@ -917,6 +988,10 @@ async def convert_single(
                 metadata_override_json=metadata_override_json,
                 pipeline_mode=pipeline_mode,
                 figure_mode=figure_mode,
+                ui_mode=ui_mode,
+                confidence_threshold=confidence_threshold,
+                force_all_mlx=force_all_mlx,
+                resume=resume,
             )
         )
         return record.to_response()

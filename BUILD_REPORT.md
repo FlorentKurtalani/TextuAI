@@ -251,6 +251,25 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **DMG SHA-256:** `592f8d1eb6be38ff238953992e87002182a8ed839e0a656b9a62351e2fb025ad`
   - **Google Drive Sync:** Copied byte-for-byte (`495,488,401` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 15. TextuAI v2.1.0 Release (`main`, tag `v2.1.0`) — 5-Stage Cascaded OCR & Book Reconstruction Pipeline
+
+- **5-Stage Cascaded Architecture (`backend/cascade/`):**
+  1. **Stage 1 — Instant Vision + 1D K-Means Geometric Layout (`layout_cluster.py`):** Captures per-line Vision `{page, text, confidence, bbox}`, strips repeating top/bottom 7% running headers and page numbers, clusters line height `h` and vertical gap `Δy` (`H1`, `H2`, `BODY`, `FOOTNOTE`), and writes `stage1_vision.json` + immediately readable `stage1_draft.txt` (`~0.5s` for Preview 1–3).
+  2. **Stage 2 — Confidence-Gated Selective Deep MLX in Isolated Subprocess (`stage2_deep.py`, `mlx_worker.py`):** Routes only uncertain/noisy pages (`< 0.88` confidence or Albanian OCR noise) to an isolated child OS process (`python -m backend.cascade.mlx_worker`) that exits completely before Stage 3 so macOS reclaims 100% of MLX unified RAM (`zero RAM collision` with Ollama `gemma4:31b`).
+  3. **Stage 3 — Book DNA & Author Lexicon (`stage3_dna.py`):** Reads lightweight excerpts + filename hint via Ollama `gemma4:31b` (`think: false`, `num_ctx: 8192`, `temperature: 0.15`, 45s timeout, max 1 retry, excluding `1564`/`screenplay`/`coder`/`embed`) with strict colophon role separation (`Kolana/Series`, `Translator`, `Editor`, `Lektor`, `Publisher`) and grounded 2–3 sentence `description`.
+  4. **Stage 4 — ROVER Sequence Alignment + Noisy-Channel Bayesian Conflict Resolution (`rover_align.py`):** Matching Vision/MLX spans pass through with **0 LLM tokens**; disagreements and uncertain Albanian `ë/ç` candidates resolve in bounded ≤800-word batches with graceful 45s timeout fallback to OCR consensus.
+  5. **Stage 5 — Resumable Checkpoints, Hierarchy Assembly & Export (`pipeline.py`, `checkpoints.py`):** Atomic per-book checkpoints in `work/<book_hash>/` with full Stop/Resume, `Split Diff`, `AI Audit`, and all 5 export formats (`TXT`, `MD`, `PDF`, `EPUB`, `RTF`).
+- **Studio UI & Polish:**
+  - Clean **`Default` | `Custom`** mode switch in left sidebar (`Default` shows calm 5-stage summary card; `Custom` reveals all granular toggles + `Confidence Threshold` slider + `Force All Pages (MLX)`), live 5-stage progress stepper, instant Stage 1 draft display, live Stage 3 metadata auto-fill, native macOS draggable topbar, and `289` EN/SQ i18n keys in 100% parity (zero horizontal overflow, zero footer credit).
+- **Verification & Artifacts:**
+  - Full `pytest` suite: **86 passed, 0 failed** (including `tests/test_v210_cascade.py` and `tests/test_v210_polish.py`).
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`484 MB`, `507,560,462` bytes, Volume `TextuAI 2.1.0`, mount-verified)
+  - **DMG SHA-256:** `d311575eb5eb17da86fa40703a9cf52ebe1a04a00ca0adfa20661c23459a13ee`
+  - **Google Drive Sync:** Copied byte-for-byte (`507,560,462` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 

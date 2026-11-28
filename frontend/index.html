@@ -132,14 +132,42 @@
                 />
               </div>
 
-              <!-- Pipeline Mode Selector (Fast Vision vs Cognitive AI 99.9%) + Live Status -->
-              <div class="control-block pipeline-block">
+              <!-- Mode Switch: Default (Auto 5-Stage) | Custom -->
+              <div class="control-block ui-mode-block">
                 <div class="control-label-row">
-                  <span class="control-label" data-i18n="controls.pipelineMode">Engine Mode</span>
+                  <span class="control-label" data-i18n="controls.studioMode">Mode</span>
                   <span class="cognitive-status-pill" id="cognitiveStatusPill" aria-live="polite">
                     <span class="status-dot is-muted" id="cognitiveStatusDot" aria-hidden="true"></span>
                     <span class="cognitive-status-text" id="cognitiveStatusText" data-i18n="status.cognitiveChecking">Checking…</span>
                   </span>
+                </div>
+                <div class="inline-seg ui-mode-seg" id="uiModeSeg" role="radiogroup" aria-label="Studio mode">
+                  <button type="button" class="inline-seg-btn is-active" data-ui-mode="default" role="radio" aria-checked="true" data-i18n="controls.modeDefault">Default</button>
+                  <button type="button" class="inline-seg-btn" data-ui-mode="custom" role="radio" aria-checked="false" data-i18n="controls.modeCustom">Custom</button>
+                </div>
+              </div>
+
+              <!-- Calm 5-Stage Summary Card (Visible in Default Mode) -->
+              <div class="cascade-summary-card" id="defaultCascadeSummary">
+                <div class="cascade-summary-head">
+                  <span class="cascade-summary-title" data-i18n="cascade.cardTitle">Auto 5-Stage Cascade</span>
+                  <span class="cascade-summary-badge" data-i18n="cascade.ramSafe">RAM-Isolated</span>
+                </div>
+                <ol class="cascade-summary-list">
+                  <li><span class="cascade-step-num">1</span><span data-i18n="cascade.s1Short">Instant Vision + Geometric Layout</span></li>
+                  <li><span class="cascade-step-num">2</span><span data-i18n="cascade.s2Short">Confidence-Gated Deep MLX</span></li>
+                  <li><span class="cascade-step-num">3</span><span data-i18n="cascade.s3Short">Book DNA &amp; Author Lexicon</span></li>
+                  <li><span class="cascade-step-num">4</span><span data-i18n="cascade.s4Short">ROVER Alignment + Gemma</span></li>
+                  <li><span class="cascade-step-num">5</span><span data-i18n="cascade.s5Short">Hierarchy Assembly &amp; Export</span></li>
+                </ol>
+              </div>
+
+              <!-- Custom Granular Controls (Visible in Custom Mode) -->
+              <div class="custom-controls-wrap is-hidden" id="customControlsWrap">
+              <!-- Pipeline Mode Selector (Fast Vision vs Cognitive AI 99.9%) -->
+              <div class="control-block pipeline-block">
+                <div class="control-label-row">
+                  <span class="control-label" data-i18n="controls.pipelineMode">Engine Mode</span>
                 </div>
                 <div class="inline-seg pipeline-seg" id="pipelineModeSeg" role="radiogroup" aria-label="Pipeline mode">
                   <button type="button" class="inline-seg-btn" data-pipeline-mode="fast" role="radio" aria-checked="false" data-i18n="controls.modeFast">Fast (Vision)</button>
@@ -200,6 +228,20 @@
                       <label class="sub-label" for="toggleOcrProofread" data-i18n="controls.ocrProofread">OCR Proofread</label>
                       <label class="switch switch-sm">
                         <input type="checkbox" id="toggleOcrProofread" />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
+                    <div class="sub-row threshold-row" data-i18n-title="controls.confidenceTooltip">
+                      <label class="sub-label" for="confidenceThresholdRange" data-i18n="controls.confidenceThreshold">Confidence Threshold</label>
+                      <div class="threshold-control">
+                        <input type="range" id="confidenceThresholdRange" min="0.70" max="0.98" step="0.01" value="0.88" />
+                        <span class="threshold-value" id="confidenceThresholdVal">0.88</span>
+                      </div>
+                    </div>
+                    <div class="sub-row" data-i18n-title="controls.forceAllMlxTooltip">
+                      <label class="sub-label" for="toggleForceAllMlx" data-i18n="controls.forceAllMlx">Force All Pages (MLX)</label>
+                      <label class="switch switch-sm">
+                        <input type="checkbox" id="toggleForceAllMlx" />
                         <span class="switch-track"></span>
                       </label>
                     </div>
@@ -280,6 +322,7 @@
                   </div>
                 </div>
               </div>
+              </div><!-- /#customControlsWrap -->
             </div>
 
             <!-- Pinned Primary CTA -->
@@ -304,6 +347,9 @@
                   </svg>
                   <span data-i18n="controls.previewPages">Preview 1–3</span>
                 </button>
+                <button type="button" class="hairline-btn btn-resume is-hidden" id="resumeBtn" data-i18n-title="controls.resumeTooltip">
+                  <span id="resumeBtnLabel" data-i18n="controls.resume">Resume</span>
+                </button>
               </div>
             </div>
           </div>
@@ -321,8 +367,19 @@
             </div>
           </div>
 
-          <!-- Live Page-by-Page Progress Strip -->
+          <!-- Live Page-by-Page Progress Strip + 5-Stage Stepper -->
           <div class="live-progress-wrap is-hidden" id="liveProgressWrap" aria-live="polite">
+            <div class="cascade-stepper is-hidden" id="cascadeStepper" aria-label="5-stage pipeline progress">
+              <span class="stepper-node" data-stage-node="1" data-i18n="cascade.step1">1. Instant</span>
+              <span class="stepper-sep" aria-hidden="true">·</span>
+              <span class="stepper-node" data-stage-node="2" data-i18n="cascade.step2">2. Deep OCR</span>
+              <span class="stepper-sep" aria-hidden="true">·</span>
+              <span class="stepper-node" data-stage-node="3" data-i18n="cascade.step3">3. Book DNA</span>
+              <span class="stepper-sep" aria-hidden="true">·</span>
+              <span class="stepper-node" data-stage-node="4" data-i18n="cascade.step4">4. ROVER + Gemma</span>
+              <span class="stepper-sep" aria-hidden="true">·</span>
+              <span class="stepper-node" data-stage-node="5" data-i18n="cascade.step5">5. Export</span>
+            </div>
             <div class="live-progress-row">
               <div class="live-progress-left">
                 <span class="live-progress-book" id="liveProgressBook"></span>

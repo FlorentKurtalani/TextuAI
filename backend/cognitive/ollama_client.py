@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -176,6 +177,8 @@ class OllamaClient:
     def __init__(self, base_url: str | None = None, model: str | None = None) -> None:
         self._base_url = base_url
         self._explicit_model = model
+        self.last_timed_out: bool = False
+        self.last_error: str = ""
 
     @property
     def base_url(self) -> str:
@@ -203,38 +206,62 @@ class OllamaClient:
         endpoint: str,
         payload: dict[str, Any],
         *,
-        timeout: float = 20.0,
+        timeout: float = 45.0,
+        max_retries: int = 1,
     ) -> dict[str, Any] | None:
         url = f"{self.base_url}{endpoint}"
         raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=raw_bytes,
-            headers={"Content-Type": "application/json; charset=utf-8"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                if getattr(resp, "status", 200) != 200:
-                    return None
-                raw_body = resp.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw_body)
-                return parsed if isinstance(parsed, dict) else None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-            logger.debug("Ollama request to %s failed gracefully: %s", endpoint, exc)
-            return None
+        self.last_timed_out = False
+        self.last_error = ""
+
+        attempts = max(1, int(max_retries) + 1)
+        for attempt in range(attempts):
+            req = urllib.request.Request(
+                url,
+                data=raw_bytes,
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        self.last_error = f"HTTP {getattr(resp, 'status', 'err')}"
+                        continue
+                    raw_body = resp.read().decode("utf-8", errors="replace")
+                    parsed = json.loads(raw_body)
+                    if isinstance(parsed, dict):
+                        self.last_timed_out = False
+                        self.last_error = ""
+                        return parsed
+            except (TimeoutError, socket.timeout) as exc:
+                self.last_timed_out = True
+                self.last_error = f"timeout:{exc}"
+                logger.warning("Ollama %s timed out after %.1fs (attempt %d/%d)", endpoint, timeout, attempt + 1, attempts)
+            except urllib.error.URLError as exc:
+                if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)) or "timed out" in str(exc).lower():
+                    self.last_timed_out = True
+                self.last_error = str(exc)
+                logger.debug("Ollama request to %s failed gracefully (attempt %d/%d): %s", endpoint, attempt + 1, attempts, exc)
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                self.last_error = str(exc)
+                logger.debug("Ollama request to %s failed gracefully: %s", endpoint, exc)
+        return None
 
     def chat_json(
         self,
         prompt: str,
         system: str = "",
         model: str | None = None,
-        timeout: float = 20.0,
+        timeout: float = 45.0,
+        *,
+        temperature: float = 0.0,
+        num_ctx: int = 8192,
+        max_retries: int = 1,
     ) -> dict[str, Any] | list[Any] | None:
-        """Send a deterministic JSON-mode chat request to Ollama.
+        """Send a JSON-mode chat request to Ollama with strict `think: False`, `num_ctx`, and timeout.
 
-        Strictly enforces ``options: {"temperature": 0.0}``, ``think: False``, and
-        ``stream: False``. Returns parsed JSON or ``None`` if unavailable/malformed.
+        Never hangs: enforces per-call timeout with at most `max_retries` retries and falls back
+        cleanly to `None` (setting `self.last_timed_out = True` on timeout).
         """
         target_model = self.resolve_model(model)
         if not target_model:
@@ -245,15 +272,20 @@ class OllamaClient:
             messages.append({"role": "system", "content": normalize_text(system)})
         messages.append({"role": "user", "content": normalize_text(prompt)})
 
+        options: dict[str, Any] = {
+            "num_ctx": int(num_ctx),
+            "temperature": float(temperature),
+        }
+
         payload: dict[str, Any] = {
             "model": target_model,
             "messages": messages,
             "stream": False,
             "think": False,
             "format": "json",
-            "options": {"temperature": 0.0},
+            "options": options,
         }
-        data = self._post_json("/api/chat", payload, timeout=timeout)
+        data = self._post_json("/api/chat", payload, timeout=timeout, max_retries=max_retries)
         if data:
             msg = data.get("message")
             content = msg.get("content", "") if isinstance(msg, dict) else ""
@@ -262,6 +294,10 @@ class OllamaClient:
                 if parsed is not None:
                     return parsed
 
+        # Do not burn a second full timeout window if /api/chat already timed out.
+        if self.last_timed_out:
+            return None
+
         # Fallback to /api/generate with strict format="json" for Ollama builds where /api/chat omits content.
         gen_payload: dict[str, Any] = {
             "model": target_model,
@@ -269,11 +305,11 @@ class OllamaClient:
             "stream": False,
             "think": False,
             "format": "json",
-            "options": {"temperature": 0.0},
+            "options": options,
         }
         if system.strip():
             gen_payload["system"] = normalize_text(system)
-        gen_data = self._post_json("/api/generate", gen_payload, timeout=timeout)
+        gen_data = self._post_json("/api/generate", gen_payload, timeout=timeout, max_retries=0)
         if not gen_data:
             return None
         resp_text = gen_data.get("response")
@@ -286,13 +322,13 @@ class OllamaClient:
         prompt: str,
         system: str = "",
         model: str | None = None,
-        timeout: float = 20.0,
+        timeout: float = 45.0,
+        *,
+        temperature: float = 0.0,
+        num_ctx: int = 8192,
+        max_retries: int = 1,
     ) -> str | None:
-        """Send a deterministic text generation request to Ollama.
-
-        Strictly enforces ``options: {"temperature": 0.0}``, ``think: False``, and
-        ``stream: False``. Returns NFC-normalized text or ``None`` if unavailable.
-        """
+        """Send a text generation request to Ollama with strict `think: False`, `num_ctx`, and timeout."""
         target_model = self.resolve_model(model)
         if not target_model:
             return None
@@ -302,12 +338,15 @@ class OllamaClient:
             "prompt": normalize_text(prompt),
             "stream": False,
             "think": False,
-            "options": {"temperature": 0.0},
+            "options": {
+                "num_ctx": int(num_ctx),
+                "temperature": float(temperature),
+            },
         }
         if system.strip():
             payload["system"] = normalize_text(system)
 
-        data = self._post_json("/api/generate", payload, timeout=timeout)
+        data = self._post_json("/api/generate", payload, timeout=timeout, max_retries=max_retries)
         if not data:
             return None
 

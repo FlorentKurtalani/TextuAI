@@ -8,6 +8,7 @@
   const i18n = window.TextuI18n;
   const THEME_STORAGE_KEY = "textuai.theme";
   const FORMAT_STORAGE_KEY = "textuai.outputFormat";
+  const UI_MODE_KEY = "textuai.uiMode";
   const PIPELINE_MODE_KEY = "textuai.pipelineMode";
   const FIGURE_MODE_KEY = "textuai.figureMode";
   const RENAME_MODE_KEY = "textuai.renameMode";
@@ -67,6 +68,12 @@
     selectedId: null,
     editingRenameId: null,
     outputFormat: "md",   // txt | md | pdf | epub | rtf
+    uiMode: "default",    // default (Auto 5-Stage) | custom
+    confidenceThreshold: 0.88,
+    forceAllMlx: false,
+    checkpointStatus: null,
+    draftLoadedForRunId: null,
+    stage3MetaLoadedForRunId: null,
     pipelineMode: "cognitive", // cognitive | fast
     figureMode: "appendix",    // appendix | inline
     cleanBookText: true,
@@ -142,6 +149,16 @@
     formatBtns: () => document.querySelectorAll("[data-format]"),
     pageRangeRow: document.getElementById("pageRangeRow"),
     pageRangeInput: document.getElementById("pageRangeInput"),
+    uiModeBtns: () => document.querySelectorAll("[data-ui-mode]"),
+    defaultCascadeSummary: document.getElementById("defaultCascadeSummary"),
+    customControlsWrap: document.getElementById("customControlsWrap"),
+    confidenceThresholdRange: document.getElementById("confidenceThresholdRange"),
+    confidenceThresholdVal: document.getElementById("confidenceThresholdVal"),
+    toggleForceAllMlx: document.getElementById("toggleForceAllMlx"),
+    resumeBtn: document.getElementById("resumeBtn"),
+    resumeBtnLabel: document.getElementById("resumeBtnLabel"),
+    cascadeStepper: document.getElementById("cascadeStepper"),
+    stepperNodes: () => document.querySelectorAll("[data-stage-node]"),
     pipelineModeSeg: document.getElementById("pipelineModeSeg"),
     pipelineModeBtns: () => document.querySelectorAll("[data-pipeline-mode]"),
     cognitiveStatusPill: document.getElementById("cognitiveStatusPill"),
@@ -976,6 +993,71 @@
     });
   }
 
+  function renderUiModeControls() {
+    const isDefault = state.uiMode === "default";
+    dom.uiModeBtns().forEach((btn) => {
+      const active = btn.getAttribute("data-ui-mode") === state.uiMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+    if (dom.defaultCascadeSummary) {
+      dom.defaultCascadeSummary.classList.toggle("is-hidden", !isDefault);
+    }
+    if (dom.customControlsWrap) {
+      dom.customControlsWrap.classList.toggle("is-hidden", isDefault);
+    }
+    if (dom.confidenceThresholdRange && dom.confidenceThresholdVal) {
+      dom.confidenceThresholdRange.value = state.confidenceThreshold.toFixed(2);
+      dom.confidenceThresholdVal.textContent = state.confidenceThreshold.toFixed(2);
+    }
+    if (dom.toggleForceAllMlx) {
+      dom.toggleForceAllMlx.checked = Boolean(state.forceAllMlx);
+    }
+  }
+
+  function renderResumeButton() {
+    if (!dom.resumeBtn) return;
+    const sel = getSelectedItem();
+    const ck = state.checkpointStatus;
+    const show = Boolean(
+      sel &&
+      sel.ext === "pdf" &&
+      !state.isConverting &&
+      ck &&
+      ck.exists &&
+      ck.highest_stage > 0 &&
+      ck.highest_stage < 5
+    );
+    dom.resumeBtn.classList.toggle("is-hidden", !show);
+    if (show && dom.resumeBtnLabel) {
+      dom.resumeBtnLabel.textContent = i18n.t("controls.resumeStage", { stage: ck.next_stage || (ck.highest_stage + 1) });
+    }
+  }
+
+  async function checkCheckpointForSelected() {
+    const sel = getSelectedItem();
+    if (!sel || sel.ext !== "pdf" || !sel.file) {
+      state.checkpointStatus = null;
+      renderResumeButton();
+      return;
+    }
+    try {
+      const fd = new FormData();
+      fd.append("file", sel.file, sel.name);
+      fd.append("page_range", sel.pageRange || "");
+      fd.append("max_pages", "0");
+      const res = await fetch("/api/checkpoint/status", { method: "POST", body: fd });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (getSelectedItem() && getSelectedItem().id === sel.id) {
+        state.checkpointStatus = data;
+        renderResumeButton();
+      }
+    } catch (_) {
+      // Non-fatal
+    }
+  }
+
   function renderConvertButton() {
     const count = state.queue.length;
     const selected = getSelectedItem();
@@ -988,6 +1070,7 @@
     dom.previewPagesBtn.disabled = !canPreviewPages;
     renderPageRangeControl();
     renderMetadataDrawerState();
+    renderResumeButton();
 
     if (state.isConverting) {
       dom.convertBtnLabel.textContent = i18n.t("controls.converting");
@@ -1014,6 +1097,20 @@
     const p = state.liveProgress;
     dom.liveProgressWrap.classList.remove("is-hidden");
 
+    // 5-Stage Cascade Stepper
+    const isCascade = Boolean(p.cascade_mode || state.uiMode === "default");
+    const activeStage = Number(p.stage_index) || (isCascade ? 1 : 0);
+    if (dom.cascadeStepper) {
+      dom.cascadeStepper.classList.toggle("is-hidden", !isCascade);
+      if (isCascade) {
+        dom.stepperNodes().forEach((node) => {
+          const idx = Number(node.getAttribute("data-stage-node")) || 0;
+          node.classList.toggle("is-done", idx > 0 && idx < activeStage);
+          node.classList.toggle("is-active", idx === activeStage);
+        });
+      }
+    }
+
     const bookLabel = i18n.t("progress.book", {
       index: p.book_index || 1,
       total: p.total_books || 1
@@ -1028,6 +1125,12 @@
 
     if (p.status === "cancelling") {
       metricParts.push(i18n.t("progress.cancelling"));
+    } else if (isCascade && p.stage_detail) {
+      metricParts.push(String(p.stage_detail));
+      const eta = Number(p.eta_seconds) || 0;
+      if (eta > 0) {
+        metricParts.push(i18n.t("progress.eta", { time: formatEstimateSeconds(eta) }));
+      }
     } else if (totPages > 0) {
       metricParts.push(i18n.t("progress.page", { current: curPage, total: totPages }));
       if (p.stage === "cleaning") {
@@ -1089,6 +1192,28 @@
             total_books: snap.total_books || prev.total_books || 1
           };
           renderLiveProgress();
+
+          // Instant Draft Visibility: display Stage 1 draft immediately in viewer
+          if (snap.draft_ready && state.draftLoadedForRunId !== runId) {
+            state.draftLoadedForRunId = runId;
+            fetch(`/api/progress/${encodeURIComponent(runId)}/draft`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((draftData) => {
+                if (draftData && draftData.draft_text && state.isConverting && state.activeRunId === runId) {
+                  dom.singleContent.textContent = draftData.draft_text;
+                  dom.singleContent.classList.remove("is-mono");
+                  dom.singleScroll.scrollTop = 0;
+                  showPreviewStage("single");
+                }
+              })
+              .catch(() => {});
+          }
+
+          // Auto-populate Metadata drawer live as soon as Stage 3 completes
+          if (snap.stage3_metadata && state.stage3MetaLoadedForRunId !== runId) {
+            state.stage3MetaLoadedForRunId = runId;
+            populateMetadataInputs(snap.stage3_metadata);
+          }
         }
       } catch (_) {
         // Transient polling error; retry on next 400ms tick
@@ -2585,6 +2710,10 @@
      ------------------------------------------------------------------------ */
   function appendConversionOptions(formData) {
     formData.append("output_format", state.outputFormat);
+    formData.append("ui_mode", state.uiMode);
+    formData.append("confidence_threshold", String(state.confidenceThreshold));
+    formData.append("force_all_mlx", String(Boolean(state.forceAllMlx)));
+    formData.append("resume", "true");
     formData.append("pipeline_mode", state.pipelineMode);
     formData.append("figure_mode", state.figureMode);
     formData.append("clean_book_text", String(state.cleanBookText));
@@ -2643,6 +2772,7 @@
     renderQueueList();
     renderConvertButton();
     renderPreview();
+    checkCheckpointForSelected();
   }
 
   async function runConversion({ maxPages = 0, onlySelected = false } = {}) {
@@ -3965,6 +4095,44 @@
       });
     });
 
+    // Default | Custom Mode Switch & Threshold/ForceAll controls (v2.1.0)
+    dom.uiModeBtns().forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-ui-mode");
+        if (mode === "default" || mode === "custom") {
+          state.uiMode = mode;
+          try {
+            localStorage.setItem(UI_MODE_KEY, mode);
+          } catch (_) {
+            // Ignore
+          }
+          renderUiModeControls();
+        }
+      });
+    });
+
+    if (dom.confidenceThresholdRange) {
+      dom.confidenceThresholdRange.addEventListener("input", () => {
+        const val = parseFloat(dom.confidenceThresholdRange.value);
+        if (Number.isFinite(val)) {
+          state.confidenceThreshold = val;
+          if (dom.confidenceThresholdVal) {
+            dom.confidenceThresholdVal.textContent = val.toFixed(2);
+          }
+        }
+      });
+    }
+
+    if (dom.toggleForceAllMlx) {
+      dom.toggleForceAllMlx.addEventListener("change", () => {
+        state.forceAllMlx = dom.toggleForceAllMlx.checked;
+      });
+    }
+
+    if (dom.resumeBtn) {
+      dom.resumeBtn.addEventListener("click", () => runConversion({ maxPages: 0, onlySelected: true }));
+    }
+
     // Convert, Stop, and Fast Preview 1-3 buttons
     dom.convertBtn.addEventListener("click", () => runConversion());
     dom.cancelBtn.addEventListener("click", requestCancelConversion);
@@ -4028,6 +4196,7 @@
     loadInitialPreferences();
     i18n.applyDomTranslations(document);
     syncLangButtons();
+    renderUiModeControls();
     renderToggleSubControls();
     renderCognitiveStatusPill();
     renderUpdateSection();
