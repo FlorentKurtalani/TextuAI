@@ -653,12 +653,75 @@ def _fix_albanian_dropped_e_words(text: str) -> str:
     return _ATHERE_RE.sub(_sub, text)
 
 
+# Stray non-Latin Unicode script blocks hallucinated by OCR on publisher logos / decorative ornaments
+# inside Latin-script books (Devanagari, Indic, Thai/Lao/Tibetan/Myanmar, Hebrew, Arabic, CJK, Cyrillic).
+_NON_LATIN_SCRIPT_CHAR_RE = re.compile(
+    r"[\u0400-\u052F\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    r"\u0900-\u0DFF\u0E00-\u109F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF"
+    r"\uAC00-\uD7AF\uF900-\uFAFF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+_NON_LATIN_TOKEN_RE = re.compile(
+    r"(?<!\S)\S*[\u0400-\u052F\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    r"\u0900-\u0DFF\u0E00-\u109F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF"
+    r"\uAC00-\uD7AF\uF900-\uFAFF\uFB50-\uFDFF\uFE70-\uFEFF]\S*(?!\S)"
+)
+_LATIN_ALPHA_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ\u0100-\u024F\u1E00-\u1EFF]")
+_IPA_BRACKET_SPLIT_RE = re.compile(r"(\[[^\]\n]{1,40}\]|/[^/\n]{1,40}/)")
+
+
+def is_latin_script_document(text: str) -> bool:
+    """Return True if the document is predominantly Latin-script (>= 80% Latin alphabetic chars)."""
+    if not text:
+        return False
+    alpha_count = sum(1 for ch in text if ch.isalpha())
+    if alpha_count == 0:
+        return False
+    latin_count = len(_LATIN_ALPHA_RE.findall(text))
+    return (latin_count / alpha_count) >= 0.80
+
+
+def strip_stray_non_latin_artifacts(text: str) -> tuple[str, int]:
+    """Strip stray non-Latin OCR logo/ornament hallucinations (e.g. `गाडर`, CJK, Arabic, Cyrillic)
+    from Latin-script text while preserving newlines and IPA brackets (`[...]`, `/.../`).
+
+    Returns ``(cleaned_text, removed_token_count)``.
+    """
+    nfc = normalize_text(text)
+    if not nfc or not _NON_LATIN_SCRIPT_CHAR_RE.search(nfc):
+        return nfc, 0
+
+    removed = 0
+    out_lines: list[str] = []
+    for line in nfc.split("\n"):
+        if not _NON_LATIN_SCRIPT_CHAR_RE.search(line):
+            out_lines.append(line)
+            continue
+        segments = _IPA_BRACKET_SPLIT_RE.split(line)
+        rebuilt: list[str] = []
+        for idx, seg in enumerate(segments):
+            if not seg:
+                continue
+            if idx % 2 == 1:
+                rebuilt.append(seg)
+                continue
+            cleaned_seg, n_rem = _NON_LATIN_TOKEN_RE.subn("", seg)
+            removed += n_rem
+            rebuilt.append(cleaned_seg)
+        joined_line = re.sub(r"[ \t]{2,}", " ", "".join(rebuilt)).strip()
+        if joined_line:
+            out_lines.append(joined_line)
+
+    return normalize_text("\n".join(out_lines)), removed
+
+
 def clean_albanian_document(ir: DocumentIR, enabled: bool = True) -> DocumentIR:
-    """Run deduplication, OCR punctuation spacing, and auto-detected Albanian diacritic cleanup.
+    """Run deduplication, OCR punctuation spacing, non-Latin logo filtering, and Albanian diacritic cleanup.
 
     - Always runs `deduplicate_ocr_lines`, `deduplicate_adjacent_blocks`, and
       `fix_ocr_punctuation_spacing` across non-verbatim blocks and footnotes
       (updating `ir.clean_stats.duplicate_lines_removed`).
+    - In Latin-script books, strips stray non-Latin Unicode blocks (Devanagari, CJK, Arabic,
+      Thai, Hebrew, stray Cyrillic) caused by OCR misreading publisher logos/ornaments.
     - Auto-detects Albanian/bilingual content (including OCR-corrupted `è/é/ê/ẽ` Albanian).
     - When `enabled=True` and Albanian is detected, runs `normalize_albanian_diacritics`
       on all non-verbatim blocks and `ir.footnotes` (updating `ir.clean_stats.diacritics_fixed`)
@@ -697,11 +760,35 @@ def clean_albanian_document(ir: DocumentIR, enabled: bool = True) -> DocumentIR:
 
     ir.clean_stats.duplicate_lines_removed += dup_removed
 
-    # 5. Auto-detect Albanian and normalize OCR-confused `e` accents when enabled.
+    # 4b. Strip stray non-Latin OCR logo/ornament hallucinations in Latin-script books.
     combined_sample = "\n".join(
         [b.text for b in spaced_blocks[:120] if b.kind not in _VERBATIM_KINDS and b.text]
         + [f.text for f in cleaned_footnotes[:40] if f.text]
     )
+    if is_latin_script_document(combined_sample):
+        latin_blocks: list[TextBlock] = []
+        for blk in spaced_blocks:
+            if blk.kind in _VERBATIM_KINDS:
+                latin_blocks.append(blk)
+                continue
+            cleaned_txt, n_non_latin = strip_stray_non_latin_artifacts(blk.text)
+            if n_non_latin > 0:
+                if not cleaned_txt.strip():
+                    continue
+                cleaned_txt = fix_ocr_punctuation_spacing(cleaned_txt)
+            latin_blocks.append(replace(blk, text=cleaned_txt))
+        spaced_blocks = latin_blocks
+
+        latin_footnotes: list[Footnote] = []
+        for fn in cleaned_footnotes:
+            cleaned_fn, n_non_latin = strip_stray_non_latin_artifacts(fn.text)
+            if n_non_latin > 0:
+                cleaned_fn = fix_ocr_punctuation_spacing(cleaned_fn)
+            if cleaned_fn.strip():
+                latin_footnotes.append(replace(fn, text=cleaned_fn))
+        cleaned_footnotes = latin_footnotes
+
+    # 5. Auto-detect Albanian and normalize OCR-confused `e` accents when enabled.
     albanian_detected = is_albanian_text(combined_sample, ir.metadata.language)
 
     diacritics_fixed = 0
@@ -745,6 +832,8 @@ __all__ = [
     "dehyphenate_text",
     "fix_ocr_punctuation_spacing",
     "is_albanian_text",
+    "is_latin_script_document",
     "normalize_albanian_diacritics",
     "should_dedup_boundary_consonant",
+    "strip_stray_non_latin_artifacts",
 ]

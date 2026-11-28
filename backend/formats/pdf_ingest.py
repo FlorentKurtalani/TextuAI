@@ -421,18 +421,60 @@ def _is_blank_pixmap(pix: pymupdf.Pixmap) -> bool:
     return (dark / max(1, len(sampled))) < 0.0012
 
 
-def _render_page_for_ocr(page: pymupdf.Page) -> bytes | None:
-    """Render a scanned PDF page bounded to <= 1600px long edge (~165 DPI) in clean grayscale."""
-    long_pt = max(float(page.rect.width), float(page.rect.height), 1.0)
+SPREAD_ASPECT_RATIO = 1.15
+
+
+def _is_landscape_spread(width: float, height: float) -> bool:
+    """Return True if a scanned PDF page is a landscape 2-page book spread (`width > height * 1.15`)."""
+    return height > 0 and width > height * SPREAD_ASPECT_RATIO
+
+
+def _render_clip_for_ocr(page: pymupdf.Page, clip: pymupdf.Rect | None = None) -> bytes | None:
+    """Render a scanned PDF page (or clipped half-page) bounded to <= 1600px in grayscale."""
+    target_rect = clip if clip is not None else page.rect
+    long_pt = max(float(target_rect.width), float(target_rect.height), 1.0)
     scale = min(SCANNED_RENDER_DPI / 72.0, SCANNED_MAX_EDGE / long_pt)
     pix = page.get_pixmap(
         matrix=pymupdf.Matrix(scale, scale),
+        clip=clip,
         colorspace=pymupdf.csGRAY,
         alpha=False,
     )
     if _is_blank_pixmap(pix):
         return None
     return pix.tobytes("png")
+
+
+def _render_page_for_ocr(page: pymupdf.Page) -> bytes | None:
+    """Render a scanned PDF page bounded to <= 1600px long edge (~165 DPI) in clean grayscale."""
+    return _render_clip_for_ocr(page, clip=None)
+
+
+def _render_page_halves_for_ocr(page: pymupdf.Page) -> list[tuple[bytes, float, float]]:
+    """Render a scanned page for OCR, auto-splitting landscape 2-page spreads into Left then Right.
+
+    Returns a list of `(png_bytes, logical_width, logical_height)` tuples (empty if blank).
+    """
+    rect = page.rect
+    w = float(rect.width)
+    h = float(rect.height)
+    if _is_landscape_spread(w, h):
+        mid_x = rect.x0 + (w / 2.0)
+        left_rect = pymupdf.Rect(rect.x0, rect.y0, mid_x, rect.y1)
+        right_rect = pymupdf.Rect(mid_x, rect.y0, rect.x1, rect.y1)
+        halves: list[tuple[bytes, float, float]] = []
+        left_png = _render_clip_for_ocr(page, clip=left_rect)
+        if left_png is not None:
+            halves.append((left_png, float(left_rect.width), h))
+        right_png = _render_clip_for_ocr(page, clip=right_rect)
+        if right_png is not None:
+            halves.append((right_png, float(right_rect.width), h))
+        return halves
+
+    full_png = _render_clip_for_ocr(page, clip=None)
+    if full_png is None:
+        return []
+    return [(full_png, w, h)]
 
 
 def _image_bytes_to_png(raw_bytes: bytes, ext: str) -> bytes:
@@ -1084,13 +1126,14 @@ def parse_pdf(
 
         all_blocks: list[TextBlock] = []
         vision_boxes_ready = bool(use_vision_boxes and is_vision_available())
+        logical_page_offset = 0
 
         for progress_idx, page_idx in enumerate(selected_indices, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 raise ConversionCancelled("Conversion cancelled by user.")
 
             page = doc[page_idx]
-            page_num = page_idx + 1
+            page_num = page_idx + 1 + logical_page_offset
             page_width = float(page.rect.width)
             page_height = float(page.rect.height)
             page_area = max(1.0, page_width * page_height)
@@ -1107,35 +1150,39 @@ def parse_pdf(
 
             # Route 1: Full-page scan (minimal or zero digital text + images/ink present)
             if digital_char_count < SCANNED_TEXT_THRESHOLD and _page_has_rendered_ink(page):
-                if ocr_enabled and vision_boxes_ready:
+                if ocr_enabled and (vision_boxes_ready or ocr_callback is not None):
                     if progress_callback is not None:
                         progress_callback(progress_idx, effective_pages, "ocr")
-                    png_bytes = _render_page_for_ocr(page)
-                    if png_bytes is not None:
-                        boxes = ocr_with_vision_boxes(png_bytes)
-                        ir.clean_stats.ocr_pages += 1
-                        ir.ai_audit.pages_vision += 1
-                        vision_blocks = _vision_boxes_to_blocks(
-                            boxes,
-                            page_num=page_num,
-                            page_width=page_width,
-                            page_height=page_height,
-                        )
-                        all_blocks.extend(vision_blocks)
-                elif ocr_enabled and ocr_callback is not None:
-                    if progress_callback is not None:
-                        progress_callback(progress_idx, effective_pages, "ocr")
-                    png_bytes = _render_page_for_ocr(page)
-                    if png_bytes is not None:
-                        ocr_text = ocr_callback(png_bytes)
-                        ir.clean_stats.ocr_pages += 1
-                        ocr_blocks = _ocr_text_to_blocks(
-                            ocr_text,
-                            page_num=page_num,
-                            page_width=page_width,
-                            page_height=page_height,
-                        )
-                        all_blocks.extend(ocr_blocks)
+                    halves = _render_page_halves_for_ocr(page)
+                    is_split_spread = _is_landscape_spread(page_width, page_height) and len(halves) > 1
+                    for half_idx, (png_bytes, half_w, half_h) in enumerate(halves):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise ConversionCancelled("Conversion cancelled by user.")
+                        sub_page_num = page_num + half_idx
+                        if vision_boxes_ready:
+                            boxes = ocr_with_vision_boxes(png_bytes)
+                            ir.clean_stats.ocr_pages += 1
+                            ir.ai_audit.pages_vision += 1
+                            vision_blocks = _vision_boxes_to_blocks(
+                                boxes,
+                                page_num=sub_page_num,
+                                page_width=half_w,
+                                page_height=half_h,
+                            )
+                            all_blocks.extend(vision_blocks)
+                        elif ocr_callback is not None:
+                            ocr_text = ocr_callback(png_bytes)
+                            ir.clean_stats.ocr_pages += 1
+                            ocr_blocks = _ocr_text_to_blocks(
+                                ocr_text,
+                                page_num=sub_page_num,
+                                page_width=half_w,
+                                page_height=half_h,
+                            )
+                            all_blocks.extend(ocr_blocks)
+                    if is_split_spread:
+                        logical_page_offset += len(halves) - 1
+                        ir.metadata.page_count += len(halves) - 1
                 else:
                     all_blocks.extend(digital_blocks)
                 if progress_callback is not None:

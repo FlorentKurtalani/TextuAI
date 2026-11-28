@@ -287,7 +287,7 @@ def test_g10_api_v200_health_and_cognitive_vs_fast_modes(
     h = client.get("/api/health")
     assert h.status_code == 200
     h_json = h.json()
-    assert h_json["version"] == "2.0.0"
+    assert h_json["version"].startswith("2.0.")
     assert "ollama_available" in h_json
     assert "ollama_model" in h_json
 

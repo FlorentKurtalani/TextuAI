@@ -222,6 +222,21 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **Update Manifest:** `dist/latest.json`
   - **Google Drive Sync:** Copied byte-for-byte (`536,267,566` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 13. TextuAI v2.0.1 Hotfix (`main`, tag `v2.0.1`) — Real-World Scanned-Book Fixes
+
+- **3 Real-World Scanned-Book Fixes:**
+  1. **Non-Latin Logo/Ornament OCR Hallucination Filter (`backend/cleaner/albanian.py`, `backend/cognitive/suspicious.py`):** Detects predominantly Latin-script books and strips stray Devanagari (`गाडर`), CJK, Arabic, Hebrew, Thai, and Cyrillic tokens hallucinated by OCR on publisher logos/ornaments while preserving IPA brackets (`[...]`, `/.../`); flags them as `stray_non_latin_ornament` and excludes them from the Protected Glossary.
+  2. **Front-Matter Cross-Page Stitch Guard (`backend/cleaner/spatial.py`):** Prevents cross-page paragraph stitching across front-matter pages (`1–5` when containing publisher/colophon cues such as `Botues`, `Përkthyer`, `Drejtues`, `Kolana`, `ISBN`, `©`, `Shtëpia Botuese`, sparse title/blurb pages, or ALL-CAPS title blocks) while keeping body chapter cross-page stitching intact.
+  3. **Landscape 2-Page Spread Auto-Split & Gutter-Aware Vision Sorting (`backend/formats/pdf_ingest.py`, `native/vision_ocr.swift`):** Automatically detects landscape 2-page book spreads (`width > height * 1.15`) and splits vertically down the center gutter into Left Page then Right Page BEFORE OCR, and enforces gutter-aware strict top-to-bottom (`y0`) line sorting in `vision_ocr`.
+- **Verification & Artifacts:**
+  - Full `pytest` suite: **76 passed, 0 failed** (including 3 new regression tests in `tests/test_v201_hotfix.py`).
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`486 MB`, `509,230,938` bytes, Volume `TextuAI 2.0.1`, mount-verified)
+  - **DMG SHA-256:** `6a98a9ae0dc67842b840f340144cae1c65fb726a58fabfbaa5c160a498dc2879`
+  - **Google Drive Sync:** Copied byte-for-byte (`509,230,938` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 

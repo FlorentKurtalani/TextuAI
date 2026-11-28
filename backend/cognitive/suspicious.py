@@ -264,6 +264,18 @@ def is_ipa_token(token: str) -> bool:
     return False
 
 
+_STRAY_NON_LATIN_RE = re.compile(
+    r"[\u0400-\u052F\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    r"\u0900-\u0DFF\u0E00-\u109F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF"
+    r"\uAC00-\uD7AF\uF900-\uFAFF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+
+
+def has_stray_non_latin_char(word: str) -> bool:
+    """Return True if ``word`` contains stray non-Latin OCR logo/ornament characters."""
+    return bool(_STRAY_NON_LATIN_RE.search(word))
+
+
 def has_non_albanian_ocr_char(word: str) -> bool:
     """Return True if ``word`` contains any character from `NON_ALBANIAN_OCR_CHARS`."""
     return any(ch in _NON_ALBANIAN_OCR_SET for ch in word)
@@ -362,7 +374,9 @@ def detect_suspicious_spans(ir: DocumentIR) -> dict[int, list[dict[str, Any]]]:
                     )
 
                     reason: str | None = None
-                    if has_non_albanian_ocr_char(core):
+                    if has_stray_non_latin_char(core):
+                        reason = "stray_non_latin_ornament"
+                    elif has_non_albanian_ocr_char(core):
                         reason = "non_albanian_ocr_char"
                     elif is_visual_capital_glitch(core, after_lowercase_or_comma=after_lower_or_comma):
                         reason = "mid_sentence_capital_glitch"
@@ -464,7 +478,7 @@ def build_protected_glossary(ir: DocumentIR) -> set[str]:
                     continue
 
                 # Never add OCR-corrupted or visually glitched tokens to the glossary!
-                if has_non_albanian_ocr_char(core):
+                if has_stray_non_latin_char(core) or has_non_albanian_ocr_char(core):
                     continue
                 if low in KNOWN_OCR_CONFUSIONS:
                     continue

@@ -405,6 +405,81 @@ def _should_merge_same_page_lines(
     return prev_w >= 0.80 * curr_w
 
 
+_FRONT_MATTER_CUES_RE = re.compile(
+    r"\b(?:botues[ei]?|shtëpia\s+botuese|përkthyer|përkthyesi|përktheu|"
+    r"drejtues[ei]?|kolana|seria|isbn|issn|copyright|redaktor[ei]?|"
+    r"lektor[ei]?|të\s+dhënat\s+e\s+botimit|shtypur\s+në|tirazhi|"
+    r"botimi\s+i|all\s+rights\s+reserved|published\s+by|translated\s+by|"
+    r"first\s+edition|dita\s+2000)\b|©",
+    re.IGNORECASE,
+)
+_BODY_CHAPTER_CUE_RE = re.compile(
+    r"^(?:kapitulli|chapter|kreu|pjesa|part)\s+(?:[ivxlcdm]+|\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_all_caps_title_block(text: str) -> bool:
+    """Return True if a short block is predominantly ALL-CAPS (e.g. cover/title/series header)."""
+    cleaned = text.strip()
+    if not cleaned or len(cleaned) > 120:
+        return False
+    letters = [ch for ch in cleaned if ch.isalpha()]
+    if len(letters) < 4:
+        return False
+    upper_count = sum(1 for ch in letters if ch.isupper())
+    return (upper_count / len(letters)) >= 0.85
+
+
+def _detect_front_matter_pages(blocks: list[TextBlock]) -> set[int]:
+    """Identify front-matter pages (pages 1–5) that must never be stitched across page boundaries.
+
+    Flags a page `p` in `1..5` as front-matter if it is NOT a body chapter page and:
+    - It contains publisher/colophon cues (`Botues`, `Përkthyer`, `Drejtues`, `Kolana`, `ISBN`, `©`,
+      `Shtëpia Botuese`, etc.), OR
+    - It is a sparse title/half-title/blurb page (`<= 180` total chars without trailing hyphenation
+      or multi-sentence narrative prose), OR
+    - At least half of its non-heading blocks are ALL-CAPS title lines.
+    """
+    page_blocks: dict[int, list[TextBlock]] = defaultdict(list)
+    for blk in blocks:
+        if blk.page is None or blk.page < 1 or blk.page > 5:
+            continue
+        if blk.text.strip():
+            page_blocks[blk.page].append(blk)
+
+    front_pages: set[int] = set()
+    for p, blks in page_blocks.items():
+        texts = [b.text.strip() for b in blks]
+        combined = "\n".join(texts)
+
+        # Real chapter pages (`KAPITULLI I`, `CHAPTER 1`, `KREU I`) are body matter, not front-matter.
+        has_chapter_heading = any(
+            b.kind == "heading" and _BODY_CHAPTER_CUE_RE.match(b.text.strip())
+            for b in blks
+        )
+        if has_chapter_heading:
+            continue
+
+        if _FRONT_MATTER_CUES_RE.search(combined):
+            front_pages.add(p)
+            continue
+
+        para_texts = [b.text.strip() for b in blks if b.kind == "paragraph"]
+        caps_blocks = sum(1 for t in para_texts if _is_all_caps_title_block(t))
+        if para_texts and (caps_blocks / len(para_texts)) >= 0.5:
+            front_pages.add(p)
+            continue
+
+        # Sparse title/blurb/dedication page (<= 180 chars, no trailing hyphen split, not multi-sentence prose).
+        last_txt = texts[-1] if texts else ""
+        has_trailing_hyphen = bool(_END_HYPHEN_RE.search(last_txt) or _END_SOFT_HYPHEN_RE.search(last_txt))
+        sentence_count = len(re.findall(r"[.!?](?:\s|$)", combined))
+        if len(combined) <= 180 and not has_trailing_hyphen and sentence_count == 0:
+            front_pages.add(p)
+    return front_pages
+
+
 def _merge_consecutive_body_blocks(
     blocks: list[TextBlock],
     *,
@@ -412,10 +487,15 @@ def _merge_consecutive_body_blocks(
 ) -> tuple[list[TextBlock], int, int, int]:
     """Repair hyphen splits and broken sentences across consecutive paragraph blocks & page breaks.
 
+    Strictly guards front-matter pages (pages 1–5 when short/sparse, ALL-CAPS title blocks, or
+    containing publisher/colophon cues) against cross-page paragraph stitching.
+
     Returns ``(merged_blocks, hyphens_joined, paragraphs_repaired, cross_page_joins)``.
     """
     if not blocks:
         return [], 0, 0, 0
+
+    front_matter_pages = _detect_front_matter_pages(blocks)
 
     merged: list[TextBlock] = []
     last_bboxes: list[tuple[float, float, float, float] | None] = []
@@ -450,6 +530,32 @@ def _merge_consecutive_body_blocks(
             or is_cross_page
         )
         if not pages_compatible:
+            merged.append(blk)
+            last_bboxes.append(blk.bbox)
+            continue
+
+        # Front-Matter Cross-Page Stitch Guard: never stitch across front-matter pages
+        # or merge ALL-CAPS title blocks / publisher colophon lines into adjacent paragraphs.
+        prev_is_caps = _is_all_caps_title_block(prev_txt)
+        curr_is_caps = _is_all_caps_title_block(curr_txt)
+        if prev_is_caps or curr_is_caps:
+            merged.append(blk)
+            last_bboxes.append(blk.bbox)
+            continue
+        if is_cross_page and (
+            (prev.page in front_matter_pages) or (blk.page in front_matter_pages)
+        ):
+            merged.append(blk)
+            last_bboxes.append(blk.bbox)
+            continue
+        if (
+            prev.page == blk.page
+            and prev.page in front_matter_pages
+            and (
+                _FRONT_MATTER_CUES_RE.search(prev_txt)
+                or _FRONT_MATTER_CUES_RE.search(curr_txt)
+            )
+        ):
             merged.append(blk)
             last_bboxes.append(blk.bbox)
             continue

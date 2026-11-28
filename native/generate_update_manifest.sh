@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-2.0.0}"
+VERSION="${1:-2.0.1}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="TextuAI v2.0.0: 90/9/1 Cognitive Book Engine with Evidence-Quoted Book Comprehension & Unified Colophon, XY-Cut 2-column layout, selective MLX crop re-read, EditVeto anti-hallucination gate (preserves Albanian Geg dialect & archaic forms), 3-filter Heading Sequence Auditor, 100% hyperlinked TOC, semantic tables, lists, Clickable B&W Figure Appendix, and live AI Audit tab."
+RELEASE_NOTES="Hotfix v2.0.1: Non-Latin logo/ornament OCR hallucination filter (strips stray Devanagari/CJK/Arabic/Hebrew/Thai/Cyrillic in Latin-script books), front-matter cross-page stitch guard (keeps title page, blurb & colophon cleanly separated), landscape 2-page book spread auto-splitting before OCR, and gutter-aware top-to-bottom Apple Vision line sorting."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then
