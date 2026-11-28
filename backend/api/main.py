@@ -48,7 +48,7 @@ from backend.updater import check_for_updates, download_and_install_update
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 

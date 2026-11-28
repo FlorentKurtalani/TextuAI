@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-2.0.1}"
+VERSION="${1:-2.0.2}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="Hotfix v2.0.1: Non-Latin logo/ornament OCR hallucination filter (strips stray Devanagari/CJK/Arabic/Hebrew/Thai/Cyrillic in Latin-script books), front-matter cross-page stitch guard (keeps title page, blurb & colophon cleanly separated), landscape 2-page book spread auto-splitting before OCR, and gutter-aware top-to-bottom Apple Vision line sorting."
+RELEASE_NOTES="Hotfix v2.0.2: Clean Ollama model selection (excludes domain-specific 1564/screenplay/coder/embed Modelfiles, prefers gemma4:31b/qwen3.8:27b), strict colophon role separation (Kolana/Series, Translator, Editor, Publisher, grounded Description), native macOS draggable top header bar, short-token garbage heading filter, and 4-step Cognitive Pipeline Checklist in AI Audit."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then

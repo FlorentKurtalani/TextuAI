@@ -69,6 +69,7 @@ def run_cognitive_pipeline(
         ir.ai_audit.pages_vision = len(ocr_pages)
 
     suspicious_map = detect_suspicious_spans(ir)
+    suspicious_count = sum(len(v) for v in suspicious_map.values())
     protected_glossary = build_protected_glossary(ir)
     ir.ai_audit.protected_glossary_count = len(protected_glossary)
 
@@ -101,6 +102,44 @@ def run_cognitive_pipeline(
         ollama_client=ollama_client,
         use_ollama=bool(use_ollama and ollama_client is not None),
     )
+
+    # Record explicit 4-step pipeline execution checklist for AI Audit UI transparency
+    comp_eng = ir.ai_audit.comprehension_engine or "heuristics"
+    comp_fields_count = len(ir.ai_audit.colophon_fields)
+    ir.ai_audit.pipeline_steps = [
+        {
+            "id": "layer0",
+            "name": "Layer 0: Book Comprehension",
+            "status": "done",
+            "engine": comp_eng,
+            "detail": f"{comp_eng} · {comp_fields_count} fields",
+        },
+        {
+            "id": "layer1",
+            "name": "Layer 1: Vision Base",
+            "status": "done",
+            "engine": "vision" if ir.ai_audit.pages_vision > 0 else "digital",
+            "detail": f"{ir.ai_audit.pages_vision} Vision p · {suspicious_count} flagged · {len(protected_glossary)} glossary",
+        },
+        {
+            "id": "layer2",
+            "name": "Layer 2: Selective MLX Crops",
+            "status": "done",
+            "engine": "mlx" if crops_reread > 0 else "skipped",
+            "detail": (
+                f"{crops_reread} crops / {ir.ai_audit.pages_mlx_reread} p"
+                if crops_reread > 0
+                else "0 crops needed"
+            ),
+        },
+        {
+            "id": "layer3",
+            "name": "Layer 3: EditVeto + Sequence Audit",
+            "status": "done",
+            "engine": ir.ai_audit.llm_engine if ir.ai_audit.llm_engine != "none" else "deterministic",
+            "detail": f"{len(ir.ai_audit.accepted_edits)} accepted · {len(ir.ai_audit.vetoed_edits)} vetoed · {len(ir.ai_audit.recovered_headings)} recovered",
+        },
+    ]
 
     # Sync final stats onto DocumentIR
     ir.clean_stats.headings_detected = sum(1 for b in ir.blocks if b.kind == "heading")

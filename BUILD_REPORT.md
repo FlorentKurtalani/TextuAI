@@ -236,6 +236,22 @@ Verified on the 4-page bilingual synthetic book fixture [`tests/fixtures/kindle_
   - **DMG SHA-256:** `6a98a9ae0dc67842b840f340144cae1c65fb726a58fabfbaa5c160a498dc2879`
   - **Google Drive Sync:** Copied byte-for-byte (`509,230,938` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
 
+---
+
+## 14. TextuAI v2.0.2 Hotfix (`main`, tag `v2.0.2`) — Ollama Model Selection, Colophon Role Separation, Native Topbar Drag & 4-Step AI Audit
+
+- **4 Real-World Fixes:**
+  1. **Clean Ollama Model Selection & True Book Comprehension (`backend/cognitive/ollama_client.py`, `backend/cognitive/comprehension.py`, `backend/ir.py`):** Excludes domain-specific custom Modelfiles (`1564`, `screenplay`, `coder`, `embed`) during auto-selection, preferring general instruction models (`gemma4:31b`, `qwen3.8:27b`, `gemma4`, `qwen3`, `qwen2.5`, `llama3`). Always sends `"format": "json"`, `"options": {"temperature": 0.0}`, `"think": false` with `/api/generate` fallback, logs `comprehension_engine` explicitly in `AI Audit`, enforces strict colophon role separation (`Kolana/Series`, `Translator`, `Editor`, `Lektor`, `Publisher`), uses source filename only as a disambiguation hint while strictly enforcing `verify_verbatim_evidence()`, and generates a grounded 2–3 sentence `description`.
+  2. **Native macOS Draggable Top Header Bar (`native/TextuAIApp.swift`, `frontend/app.js`, `frontend/styles.css`):** Enables native window dragging across the entire `.topbar` (excluding interactive controls) via `isMovableByWindowBackground = true` + `WKScriptMessageHandler` (`windowDrag` → `performDrag(with:)`, `windowZoom` on double-click).
+  3. **Garbage Short-Token Heading Filter (`backend/cleaner/spatial.py`, `backend/formats/pdf_ingest.py`):** Prevents isolated 1-word 3–5 character OCR logo artifacts (e.g., `Camc`) from being promoted to `##` headings.
+  4. **4-Step Cognitive Pipeline Checklist in `AI Audit` (`backend/cognitive/pipeline.py`, `frontend/app.js`, `frontend/styles.css`, `frontend/i18n.js`):** Displays a live 4-step pipeline checklist (`Layer 0` → `Layer 1` → `Layer 2` → `Layer 3`) plus `Series` and grounded `Description` in both EN and SQ (`267` EN/SQ keys in 100% parity).
+- **Verification & Artifacts:**
+  - Full `pytest` suite: **79 passed, 0 failed** (including 3 new regression tests in `tests/test_v202_comprehension.py`).
+  - **DMG Path:** `dist/TextuAI-AppleSilicon.dmg` (`473 MB`, `495,488,401` bytes, Volume `TextuAI 2.0.2`, mount-verified)
+  - **DMG SHA-256:** `592f8d1eb6be38ff238953992e87002182a8ed839e0a656b9a62351e2fb025ad`
+  - **Google Drive Sync:** Copied byte-for-byte (`495,488,401` bytes) to `My Drive/vibe-apps/TextuAI-AppleSilicon.dmg`.
+
+
 
 
 

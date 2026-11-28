@@ -27,11 +27,20 @@ STATUS_TIMEOUT_SECONDS = 0.8
 STATUS_CACHE_TTL_SECONDS = 10.0
 
 MODEL_PRIORITY: tuple[str, ...] = (
-    "gemma4-1564",
+    "gemma4:31b",
+    "qwen3.8:27b",
     "gemma4",
-    "qwen2.5",
     "qwen3",
+    "qwen2.5",
     "llama3",
+)
+
+# Domain-specific custom Modelfiles (screenplay, coding, embeddings) excluded from Book Comprehension & EditVeto.
+EXCLUDED_MODEL_SUBSTRINGS: tuple[str, ...] = (
+    "1564",
+    "screenplay",
+    "coder",
+    "embed",
 )
 
 _STATUS_LOCK = threading.Lock()
@@ -47,21 +56,30 @@ def get_ollama_url(override_url: str | None = None) -> str:
     return cleaned or DEFAULT_OLLAMA_URL
 
 
+def is_excluded_model(model_name: str) -> bool:
+    """Return True if a local Ollama model is domain-specific (1564/screenplay/coder/embed)."""
+    low = (model_name or "").strip().lower()
+    return any(sub in low for sub in EXCLUDED_MODEL_SUBSTRINGS)
+
+
 def _select_preferred_model(models: list[str]) -> str | None:
-    """Pick the highest-priority local Ollama model from available tags."""
+    """Pick the highest-priority general instruction Ollama model, excluding custom domain models."""
     if not models:
         return None
-    lowered = [(m, m.lower()) for m in models]
+    eligible = [m for m in models if not is_excluded_model(m)]
+    if not eligible:
+        return None
+    lowered = [(m, m.lower()) for m in eligible]
     for prefix in MODEL_PRIORITY:
-        # 1. Exact base-name match (e.g. `gemma4-1564` or `gemma4-1564:latest`)
+        # 1. Exact full tag or exact base-name match (e.g. `gemma4:31b`, `qwen3.8:27b`, `gemma4:latest`)
         for orig, low in lowered:
             if low == prefix or low.startswith(f"{prefix}:"):
                 return orig
-        # 2. Substring/prefix match (e.g. `gemma4-e4b`, `qwen2.5-7b`, `llama3.2:latest`)
+        # 2. Substring/prefix match (e.g. `gemma4-e4b`, `qwen3.8:14b`, `llama3.2:latest`)
         for orig, low in lowered:
             if low.startswith(prefix) or f"/{prefix}" in low:
                 return orig
-    return models[0]
+    return eligible[0]
 
 
 def _extract_json_payload(raw_text: str) -> dict[str, Any] | list[Any] | None:
@@ -236,14 +254,32 @@ class OllamaClient:
             "options": {"temperature": 0.0},
         }
         data = self._post_json("/api/chat", payload, timeout=timeout)
-        if not data:
-            return None
+        if data:
+            msg = data.get("message")
+            content = msg.get("content", "") if isinstance(msg, dict) else ""
+            if isinstance(content, str) and content.strip():
+                parsed = _extract_json_payload(content)
+                if parsed is not None:
+                    return parsed
 
-        msg = data.get("message")
-        content = msg.get("content", "") if isinstance(msg, dict) else ""
-        if not isinstance(content, str) or not content.strip():
+        # Fallback to /api/generate with strict format="json" for Ollama builds where /api/chat omits content.
+        gen_payload: dict[str, Any] = {
+            "model": target_model,
+            "prompt": normalize_text(prompt),
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0.0},
+        }
+        if system.strip():
+            gen_payload["system"] = normalize_text(system)
+        gen_data = self._post_json("/api/generate", gen_payload, timeout=timeout)
+        if not gen_data:
             return None
-        return _extract_json_payload(content)
+        resp_text = gen_data.get("response")
+        if not isinstance(resp_text, str) or not resp_text.strip():
+            return None
+        return _extract_json_payload(resp_text)
 
     def generate_text(
         self,

@@ -324,6 +324,8 @@ def _classify_editorial_heading(blk: TextBlock) -> int:
         return 3 if dot_count >= 2 else 2
 
     # 4. Centered short title-case / ALL-CAPS line without terminal period -> H2.
+    # Guard: NEVER promote single 3-5 char garbage/non-dictionary OCR tokens (e.g. `Camc`)
+    # on front-matter pages or in isolation into headings.
     if (
         blk.bbox is not None
         and blk.page_width is not None
@@ -332,6 +334,8 @@ def _classify_editorial_heading(blk: TextBlock) -> int:
         and len(words) <= 10
         and not txt.endswith(":")
     ):
+        if len(words) == 1 and len(txt) <= 5:
+            return 0
         x0, _, x1, _ = blk.bbox
         bw = x1 - x0
         cx = (x0 + x1) / 2.0

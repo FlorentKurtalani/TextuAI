@@ -926,6 +926,10 @@ def _classify_headings(
         txt = blk.text.strip()
         if not txt or len(txt) > 180 or txt.count("\n") > 2:
             continue
+        # Never promote isolated 1-word 3-5 char logo/OCR garbage (e.g. `Camc`) on front matter.
+        words = txt.split()
+        if len(words) == 1 and len(txt) <= 5 and not re.fullmatch(r"[IVXLCDM]+\.?|\d+\.?", txt):
+            continue
 
         ratio = blk.font_size / body_size if body_size > 0 else 1.0
         if ratio < 0.98:

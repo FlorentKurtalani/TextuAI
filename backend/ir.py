@@ -114,6 +114,8 @@ class BookIntelligence:
     proofreader_lektor: str = ""
     publisher: str = ""
     year: str = ""
+    series: str = ""
+    description: str = ""
     language: str = "sq"
     genre: str = ""
     special_notes: list[dict[str, Any]] = field(default_factory=list)
@@ -129,6 +131,8 @@ class BookIntelligence:
         self.proofreader_lektor = normalize_text(self.proofreader_lektor).strip()
         self.publisher = normalize_text(self.publisher).strip()
         self.year = normalize_text(self.year).strip()
+        self.series = normalize_text(self.series).strip()
+        self.description = normalize_text(self.description).strip()
         self.genre = normalize_text(self.genre).strip()
 
     def has_colophon_data(self) -> bool:
@@ -140,6 +144,7 @@ class BookIntelligence:
                 self.proofreader_lektor,
                 self.publisher,
                 self.year,
+                self.series,
             ]
         )
 
@@ -153,6 +158,8 @@ class AIAuditReport:
 
     mode: str = "fast"  # "fast" | "cognitive"
     llm_engine: str = "none"
+    comprehension_engine: str = "heuristics"
+    pipeline_steps: list[dict[str, Any]] = field(default_factory=list)
     pages_vision: int = 0
     pages_mlx_reread: int = 0
     crops_mlx_reread: int = 0

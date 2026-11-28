@@ -1731,6 +1731,82 @@
     stack.className = "audit-stack";
 
     // ----------------------------------------------------------------------
+    // 0. 4-Step Cognitive Pipeline Checklist (v2.0.2)
+    // ----------------------------------------------------------------------
+    const rawSteps = Array.isArray(audit.pipeline_steps) ? audit.pipeline_steps : [];
+    const compEngineLabel = String(audit.comprehension_engine || "heuristics").trim();
+    const pipelineSteps = rawSteps.length > 0 ? rawSteps : [
+      {
+        id: "layer0",
+        name: "Layer 0: Book Comprehension",
+        status: "done",
+        engine: compEngineLabel,
+        detail: compEngineLabel
+      },
+      {
+        id: "layer1",
+        name: "Layer 1: Vision Base",
+        status: "done",
+        engine: Number(audit.pages_vision || stats.ocr_pages || 0) > 0 ? "vision" : "digital",
+        detail: `${Number(audit.pages_vision || stats.ocr_pages || 0)} Vision p`
+      },
+      {
+        id: "layer2",
+        name: "Layer 2: Selective MLX Crops",
+        status: "done",
+        engine: Number(audit.crops_mlx_reread || 0) > 0 ? "mlx" : "skipped",
+        detail: Number(audit.crops_mlx_reread || 0) > 0
+          ? `${Number(audit.crops_mlx_reread)} crops / ${Number(audit.pages_mlx_reread || 0)} p`
+          : "0 crops needed"
+      },
+      {
+        id: "layer3",
+        name: "Layer 3: EditVeto + Sequence Audit",
+        status: "done",
+        engine: String(audit.llm_engine || "deterministic"),
+        detail: `${Array.isArray(audit.accepted_edits) ? audit.accepted_edits.length : 0} accepted · ${Array.isArray(audit.vetoed_edits) ? audit.vetoed_edits.length : 0} vetoed`
+      }
+    ];
+
+    const doneSteps = pipelineSteps.filter((s) => s && s.status !== "pending" && s.status !== "failed").length;
+    const card0 = createAuditCard(
+      i18n.t("audit.pipelineTitle"),
+      i18n.t("audit.pipelineStepsDone", { done: doneSteps, total: pipelineSteps.length }),
+      "is-ok"
+    );
+    const stepList = document.createElement("div");
+    stepList.className = "audit-pipeline-list";
+    for (const step of pipelineSteps) {
+      if (!step || typeof step !== "object") continue;
+      const row = document.createElement("div");
+      row.className = "audit-pipeline-step";
+
+      const left = document.createElement("div");
+      left.className = "audit-pipeline-left";
+
+      const check = document.createElement("span");
+      check.className = "audit-pipeline-check";
+      check.textContent = "✓";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "audit-pipeline-name";
+      nameEl.textContent = String(step.name || step.id || "");
+
+      left.appendChild(check);
+      left.appendChild(nameEl);
+
+      const detailEl = document.createElement("span");
+      detailEl.className = "audit-pipeline-detail";
+      detailEl.textContent = String(step.detail || step.engine || "");
+
+      row.appendChild(left);
+      row.appendChild(detailEl);
+      stepList.appendChild(row);
+    }
+    card0.body.appendChild(stepList);
+    stack.appendChild(card0.card);
+
+    // ----------------------------------------------------------------------
     // 1. Book Profile & Colophon Card
     // ----------------------------------------------------------------------
     const profileFields = [
@@ -1773,12 +1849,17 @@
         labelKey: "audit.field.year",
         value: colophonFields.year || colophon.year || meta.year || "",
         evKeys: ["year"]
+      },
+      {
+        labelKey: "audit.field.series",
+        value: colophonFields.series || colophon.series || meta.series || "",
+        evKeys: ["series"]
       }
     ];
 
-    const colophonBadge = colophon.genre
-      ? String(colophon.genre)
-      : (meta.language ? String(meta.language).toUpperCase() : "");
+    const colophonBadge = compEngineLabel
+      ? compEngineLabel
+      : (colophon.genre ? String(colophon.genre) : (meta.language ? String(meta.language).toUpperCase() : ""));
     const card1 = createAuditCard(i18n.t("audit.colophonTitle"), colophonBadge, "");
 
     const hasAnyColophon = profileFields.some((f) => String(f.value || "").trim().length > 0);
@@ -1823,6 +1904,21 @@
         grid.appendChild(itemEl);
       }
       card1.body.appendChild(grid);
+
+      const descText = String(colophonFields.description || colophon.description || meta.description || "").trim();
+      if (descText) {
+        const descBox = document.createElement("div");
+        descBox.className = "audit-description-box";
+        const descKey = document.createElement("span");
+        descKey.className = "audit-colophon-key";
+        descKey.textContent = i18n.t("audit.field.description");
+        const descP = document.createElement("p");
+        descP.className = "audit-description-text";
+        descP.textContent = descText;
+        descBox.appendChild(descKey);
+        descBox.appendChild(descP);
+        card1.body.appendChild(descBox);
+      }
     }
     stack.appendChild(card1.card);
 
@@ -3894,6 +3990,27 @@
         }
       });
     });
+
+    // Native macOS WKWebView draggable topbar & double-click zoom (v2.0.2)
+    const topbarEl = document.querySelector(".topbar");
+    if (topbarEl) {
+      const interactiveSelector = "button, a, input, select, textarea, label, [role=\"button\"], .seg-pill";
+      topbarEl.addEventListener("mousedown", (evt) => {
+        if (evt.button !== 0) return;
+        if (evt.target && evt.target.closest && evt.target.closest(interactiveSelector)) return;
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowDrag) {
+          evt.preventDefault();
+          window.webkit.messageHandlers.windowDrag.postMessage("drag");
+        }
+      });
+      topbarEl.addEventListener("dblclick", (evt) => {
+        if (evt.target && evt.target.closest && evt.target.closest(interactiveSelector)) return;
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowZoom) {
+          evt.preventDefault();
+          window.webkit.messageHandlers.windowZoom.postMessage("zoom");
+        }
+      });
+    }
 
     // Preview action buttons & Book Metadata Drawer
     dom.metadataBtn.addEventListener("click", toggleMetadataDrawer);

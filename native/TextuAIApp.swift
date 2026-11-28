@@ -3,7 +3,7 @@ import Darwin
 import WebKit
 
 @MainActor
-final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
+final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var splashView: NSView!
@@ -322,6 +322,7 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         win.title = "TextuAI"
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
+        win.isMovableByWindowBackground = true
         win.backgroundColor = obsidianColor
         win.isOpaque = true
         win.appearance = NSAppearance(named: .darkAqua)
@@ -335,9 +336,11 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         rootView.layer?.backgroundColor = obsidianColor.cgColor
         win.contentView = rootView
 
-        // Configure WKWebView with native flag injected at document start
+        // Configure WKWebView with native flag + windowDrag handler injected at document start
         let config = WKWebViewConfiguration()
         let userContent = WKUserContentController()
+        userContent.add(self, name: "windowDrag")
+        userContent.add(self, name: "windowZoom")
         let nativeScript = WKUserScript(
             source: "window.TEXTUAI_NATIVE = true;",
             injectionTime: .atDocumentStart,
@@ -650,6 +653,19 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         activeDownloads.remove(download)
+    }
+
+    // MARK: - WKScriptMessageHandler (Native Window Drag & Zoom)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let win = window else { return }
+        if message.name == "windowDrag" {
+            if let event = NSApp.currentEvent {
+                win.performDrag(with: event)
+            }
+        } else if message.name == "windowZoom" {
+            win.performZoom(nil)
+        }
     }
 }
 
