@@ -28,7 +28,7 @@ def test_core_api_health_modules_and_spa():
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "3.0.0-core"
+    assert body["version"] == "3.0.0"
     assert body["supported_outputs"] == ["txt", "md", "pdf", "epub", "rtf"]
     assert len(body["modules"]) >= 5
 

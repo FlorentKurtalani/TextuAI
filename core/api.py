@@ -33,7 +33,7 @@ from core import (
 )
 from core.vision_ocr import is_vision_available
 
-APP_VERSION = "3.0.0-core"
+APP_VERSION = "3.0.0"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_V3_DIR = REPO_ROOT / "frontend_v3"
 ASSETS_DIR = REPO_ROOT / "frontend" / "assets"
