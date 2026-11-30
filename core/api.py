@@ -166,6 +166,7 @@ async def api_convert(
     max_pages: int = Form(0),
     run_id: str = Form(""),
     enabled_plugins: str = Form("[]"),
+    plugin_configs: str = Form("{}"),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = normalize_text(file.filename or "document.txt")
@@ -181,6 +182,16 @@ async def api_convert(
         enabled_set = {str(p).strip() for p in parsed_plugins} if isinstance(parsed_plugins, list) else set()
     except Exception:
         enabled_set = set()
+
+    try:
+        parsed_cfgs = json.loads(plugin_configs or "{}")
+        raw_cfgs: dict[str, dict[str, Any]] = (
+            {str(k): v for k, v in parsed_cfgs.items() if isinstance(v, dict)}
+            if isinstance(parsed_cfgs, dict)
+            else {}
+        )
+    except Exception:
+        raw_cfgs = {}
 
     rid = run_id.strip() or uuid.uuid4().hex[:12]
     with _lock:
@@ -198,7 +209,7 @@ async def api_convert(
 
             out_path = _allocate_output_path(filename, fmt)
             active_plugins = [p for p in _load_installed_plugins() if getattr(p, "id", "") in enabled_set]
-            plugin_cfgs = {pid: {"enabled": True} for pid in enabled_set}
+            merged_cfgs = {pid: {**raw_cfgs.get(pid, {}), "enabled": True} for pid in enabled_set}
 
             def _on_prog(cur: int, tot: int, stage: str) -> None:
                 with _lock:
@@ -219,7 +230,7 @@ async def api_convert(
                 page_range=page_range.strip() or None,
                 max_pages=max_pages if max_pages > 0 else None,
                 plugins=active_plugins,
-                plugin_configs=plugin_cfgs,
+                plugin_configs=merged_cfgs,
                 progress_callback=_on_prog,
                 cancel_event=cancel_ev,
             )
@@ -233,13 +244,17 @@ async def api_convert(
                     out_path.replace(renamed)
                     out_path = renamed
 
-            # Serialize safe plugin extension results (strip raw binary cover_bytes)
+            # Serialize safe plugin extension results (strip raw binary bytes and any sensitive keys)
             plugin_results: dict[str, Any] = {}
             for k, v in res.doc.extensions.items():
                 if k.startswith("_"):
                     continue
                 if isinstance(v, dict):
-                    plugin_results[k] = {ek: ev for ek, ev in v.items() if not isinstance(ev, (bytes, bytearray))}
+                    plugin_results[k] = {
+                        ek: ev
+                        for ek, ev in v.items()
+                        if not isinstance(ev, (bytes, bytearray)) and "api_key" not in ek.lower()
+                    }
                 else:
                     plugin_results[k] = v
 

@@ -32,6 +32,8 @@
       "modules.title": "Modules & Extensions",
       "modules.sub": "Isolated add-ons that never slow down or destabilize Core.",
       "modules.phase": "Phase {p} Plugin",
+      "modules.apiKey": "API Key (stored locally)",
+      "modules.model": "Model",
     },
     sq: {
       "topbar.modules": "Modulet",
@@ -62,6 +64,8 @@
       "modules.title": "Modulet & Shtesat",
       "modules.sub": "Shtesa të izoluara që nuk ngadalësojnë dhe nuk prishin kurrë Core-in.",
       "modules.phase": "Plugin Faza {p}",
+      "modules.apiKey": "Çelësi API (ruhet lokalisht)",
+      "modules.model": "Modeli",
     },
   };
 
@@ -78,6 +82,7 @@
     pollTimer: null,
     modules: [],
     enabledPlugins: new Set(),
+    pluginConfigs: {},
   };
 
   let seq = 1;
@@ -178,6 +183,11 @@
       pr.kdp_validator ? (pr.kdp_validator.valid ? "Kindle-Ready ✓" : "EPUB Check ⚠") : null,
       pr.auto_cover ? "Cover ✓" : null,
       pr.smart_rename && pr.smart_rename.suggested_stem ? `→ ${res.output_filename}` : null,
+      pr.mlx_ocr && Array.isArray(pr.mlx_ocr.flagged_pages) && pr.mlx_ocr.flagged_pages.length ? `MLX: ${pr.mlx_ocr.flagged_pages.length} flagged` : null,
+      pr.ollama_ai && pr.ollama_ai.blocks_repaired ? `Ollama: ${pr.ollama_ai.blocks_repaired} fixed` : null,
+      pr.openai_gpt && pr.openai_gpt.blocks_repaired ? `GPT: ${pr.openai_gpt.blocks_repaired} fixed` : null,
+      pr.anthropic_claude && pr.anthropic_claude.blocks_repaired ? `Claude: ${pr.anthropic_claude.blocks_repaired} fixed` : null,
+      pr.google_gemini && pr.google_gemini.blocks_repaired ? `Gemini: ${pr.google_gemini.blocks_repaired} fixed` : null,
     ].filter(Boolean);
     $("statsStrip").textContent = pills.join("  ·  ");
     $("statsStrip").classList.toggle("is-hidden", pills.length === 0);
@@ -195,6 +205,10 @@
     }
   }
 
+  function savePluginConfigs() {
+    try { localStorage.setItem("textuai.v3.pluginConfigs", JSON.stringify(state.pluginConfigs)); } catch (_) {}
+  }
+
   function renderModules() {
     const list = $("modulesList");
     if (!list) return;
@@ -207,15 +221,17 @@
       const nm = document.createElement("span");
       nm.className = "module-name";
       nm.textContent = m.name;
+      const isEnabled = state.enabledPlugins.has(m.id);
       if (m.installed) {
         const chk = document.createElement("input");
         chk.type = "checkbox";
-        chk.checked = state.enabledPlugins.has(m.id);
+        chk.checked = isEnabled;
         chk.style.accentColor = "var(--accent)";
         chk.onchange = () => {
           if (chk.checked) state.enabledPlugins.add(m.id);
           else state.enabledPlugins.delete(m.id);
           try { localStorage.setItem("textuai.v3.plugins", JSON.stringify(Array.from(state.enabledPlugins))); } catch (_) {}
+          renderModules();
         };
         top.append(nm, chk);
       } else {
@@ -228,6 +244,49 @@
       desc.className = "module-desc";
       desc.textContent = state.lang === "sq" ? (m.desc_sq || m.desc_en) : m.desc_en;
       card.append(top, desc);
+
+      const showCfg = isEnabled && (m.requires_api_key || m.id === "ollama_ai");
+      if (showCfg) {
+        const cfg = state.pluginConfigs[m.id] || {};
+        const wrap = document.createElement("div");
+        wrap.className = "module-cfg";
+        if (m.requires_api_key) {
+          const row = document.createElement("div");
+          row.className = "module-cfg-row";
+          const lbl = document.createElement("label");
+          lbl.className = "module-cfg-label";
+          lbl.textContent = t("modules.apiKey");
+          const inp = document.createElement("input");
+          inp.type = "password";
+          inp.className = "module-cfg-input";
+          inp.placeholder = m.key_placeholder || "API key";
+          inp.value = cfg.api_key || "";
+          inp.autocomplete = "off";
+          inp.oninput = () => {
+            state.pluginConfigs[m.id] = { ...(state.pluginConfigs[m.id] || {}), api_key: inp.value.trim() };
+            savePluginConfigs();
+          };
+          row.append(lbl, inp);
+          wrap.append(row);
+        }
+        const mRow = document.createElement("div");
+        mRow.className = "module-cfg-row";
+        const mLbl = document.createElement("label");
+        mLbl.className = "module-cfg-label";
+        mLbl.textContent = t("modules.model");
+        const mInp = document.createElement("input");
+        mInp.type = "text";
+        mInp.className = "module-cfg-input";
+        mInp.placeholder = m.model_placeholder || m.default_model || "";
+        mInp.value = cfg.model || "";
+        mInp.oninput = () => {
+          state.pluginConfigs[m.id] = { ...(state.pluginConfigs[m.id] || {}), model: mInp.value.trim() };
+          savePluginConfigs();
+        };
+        mRow.append(mLbl, mInp);
+        wrap.append(mRow);
+        card.append(wrap);
+      }
       list.appendChild(card);
     }
   }
@@ -284,6 +343,11 @@
       fd.append("max_pages", String(maxPages));
       fd.append("run_id", rid);
       fd.append("enabled_plugins", JSON.stringify(Array.from(state.enabledPlugins)));
+      const activeCfgs = {};
+      for (const pid of state.enabledPlugins) {
+        if (state.pluginConfigs[pid]) activeCfgs[pid] = state.pluginConfigs[pid];
+      }
+      fd.append("plugin_configs", JSON.stringify(activeCfgs));
 
       try {
         const res = await fetch("/api/convert", { method: "POST", body: fd, signal: state.controller.signal });
@@ -404,6 +468,8 @@
     try {
       const saved = JSON.parse(localStorage.getItem("textuai.v3.plugins") || "[]");
       if (Array.isArray(saved)) saved.forEach((id) => state.enabledPlugins.add(String(id)));
+      const savedCfgs = JSON.parse(localStorage.getItem("textuai.v3.pluginConfigs") || "{}");
+      if (savedCfgs && typeof savedCfgs === "object") state.pluginConfigs = savedCfgs;
     } catch (_) {}
     bindEvents();
     applyI18n();
