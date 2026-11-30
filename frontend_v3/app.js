@@ -77,6 +77,7 @@
     controller: null,
     pollTimer: null,
     modules: [],
+    enabledPlugins: new Set(),
   };
 
   let seq = 1;
@@ -165,6 +166,7 @@
     $("previewLang").classList.remove("is-hidden");
 
     const st = res.stats || {};
+    const pr = res.plugin_results || {};
     const pills = [
       `${res.duration_ms} ms`,
       st.ocr_pages ? `${st.ocr_pages} Vision p` : null,
@@ -173,6 +175,9 @@
       st.page_numbers_removed ? `${st.page_numbers_removed} page #` : null,
       st.hyphens_rejoined ? `${st.hyphens_rejoined} hyphens` : null,
       st.diacritics_fixed ? `${st.diacritics_fixed} ë/ç` : null,
+      pr.kdp_validator ? (pr.kdp_validator.valid ? "Kindle-Ready ✓" : "EPUB Check ⚠") : null,
+      pr.auto_cover ? "Cover ✓" : null,
+      pr.smart_rename && pr.smart_rename.suggested_stem ? `→ ${res.output_filename}` : null,
     ].filter(Boolean);
     $("statsStrip").textContent = pills.join("  ·  ");
     $("statsStrip").classList.toggle("is-hidden", pills.length === 0);
@@ -202,10 +207,23 @@
       const nm = document.createElement("span");
       nm.className = "module-name";
       nm.textContent = m.name;
-      const tag = document.createElement("span");
-      tag.className = "module-tag";
-      tag.textContent = t("modules.phase", { p: m.phase || 2 });
-      top.append(nm, tag);
+      if (m.installed) {
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = state.enabledPlugins.has(m.id);
+        chk.style.accentColor = "var(--accent)";
+        chk.onchange = () => {
+          if (chk.checked) state.enabledPlugins.add(m.id);
+          else state.enabledPlugins.delete(m.id);
+          try { localStorage.setItem("textuai.v3.plugins", JSON.stringify(Array.from(state.enabledPlugins))); } catch (_) {}
+        };
+        top.append(nm, chk);
+      } else {
+        const tag = document.createElement("span");
+        tag.className = "module-tag";
+        tag.textContent = t("modules.phase", { p: m.phase || 3 });
+        top.append(nm, tag);
+      }
       const desc = document.createElement("p");
       desc.className = "module-desc";
       desc.textContent = state.lang === "sq" ? (m.desc_sq || m.desc_en) : m.desc_en;
@@ -265,6 +283,7 @@
       fd.append("page_range", $("pageRangeInput").value.trim());
       fd.append("max_pages", String(maxPages));
       fd.append("run_id", rid);
+      fd.append("enabled_plugins", JSON.stringify(Array.from(state.enabledPlugins)));
 
       try {
         const res = await fetch("/api/convert", { method: "POST", body: fd, signal: state.controller.signal });
@@ -382,6 +401,10 @@
   }
 
   async function init() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("textuai.v3.plugins") || "[]");
+      if (Array.isArray(saved)) saved.forEach((id) => state.enabledPlugins.add(String(id)));
+    } catch (_) {}
     bindEvents();
     applyI18n();
     try {

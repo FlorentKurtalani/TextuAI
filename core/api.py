@@ -6,6 +6,7 @@ and executes ONE linear Core pipeline (`core.pipeline.convert_file`) with live p
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -37,13 +38,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_V3_DIR = REPO_ROOT / "frontend_v3"
 ASSETS_DIR = REPO_ROOT / "frontend" / "assets"
 
-MODULE_CATALOG: list[dict[str, Any]] = [
-    {"id": "auto_cover", "name": "Swiss/Braun Auto Cover", "phase": 2, "installed": False, "enabled": False, "desc_en": "Minimalist EPUB & PDF book cover generator.", "desc_sq": "Gjenerues kopertinash minimaliste për EPUB & PDF."},
-    {"id": "smart_rename", "name": "Smart Rename", "phase": 2, "installed": False, "enabled": False, "desc_en": "Kindle & custom filename templates.", "desc_sq": "Shabllone riemërtimi për Kindle & të personalizuara."},
-    {"id": "kdp_validator", "name": "Kindle KDP Validator", "phase": 2, "installed": False, "enabled": False, "desc_en": "Post-export EPUB3 structural check.", "desc_sq": "Kontroll strukturor EPUB3 pas eksportit."},
-    {"id": "mlx_ocr", "name": "Deep MLX OCR", "phase": 3, "installed": False, "enabled": False, "desc_en": "Isolated-subprocess Apple MLX VLM OCR.", "desc_sq": "OCR i thellë Apple MLX në subproces të izoluar."},
-    {"id": "ollama_ai", "name": "Local Ollama AI", "phase": 3, "installed": False, "enabled": False, "desc_en": "Opt-in Book DNA & EditVeto proofreader.", "desc_sq": "Book DNA & korrigjim EditVeto sipas kërkesës."},
-]
+def _load_plugin_catalog() -> list[dict[str, Any]]:
+    try:
+        from plugins.registry import get_module_catalog
+
+        return get_module_catalog()
+    except Exception:
+        return []
+
+
+def _load_installed_plugins() -> list[Any]:
+    try:
+        from plugins.registry import get_installed_plugins
+
+        return get_installed_plugins()
+    except Exception:
+        return []
 
 
 def _get_output_dir() -> Path:
@@ -113,13 +123,13 @@ async def api_health() -> dict[str, Any]:
         "vision_available": is_vision_available(),
         "supported_inputs": sorted(SUPPORTED_INPUT_EXTENSIONS),
         "supported_outputs": list(SUPPORTED_OUTPUT_FORMATS),
-        "modules": MODULE_CATALOG,
+        "modules": _load_plugin_catalog(),
     }
 
 
 @app.get("/api/modules")
 async def api_modules() -> dict[str, Any]:
-    return {"modules": MODULE_CATALOG}
+    return {"modules": _load_plugin_catalog()}
 
 
 @app.get("/api/progress/{run_id}")
@@ -155,6 +165,7 @@ async def api_convert(
     page_range: str = Form(""),
     max_pages: int = Form(0),
     run_id: str = Form(""),
+    enabled_plugins: str = Form("[]"),
 ) -> dict[str, Any]:
     raw = await file.read()
     filename = normalize_text(file.filename or "document.txt")
@@ -164,6 +175,12 @@ async def api_convert(
     fmt = output_format.lower().strip().lstrip(".")
     if fmt not in SUPPORTED_OUTPUT_FORMATS:
         raise HTTPException(status_code=400, detail=f"Unsupported output format '{output_format}'.")
+
+    try:
+        parsed_plugins = json.loads(enabled_plugins or "[]")
+        enabled_set = {str(p).strip() for p in parsed_plugins} if isinstance(parsed_plugins, list) else set()
+    except Exception:
+        enabled_set = set()
 
     rid = run_id.strip() or uuid.uuid4().hex[:12]
     with _lock:
@@ -180,6 +197,8 @@ async def api_convert(
                 tmp_in = Path(fh.name)
 
             out_path = _allocate_output_path(filename, fmt)
+            active_plugins = [p for p in _load_installed_plugins() if getattr(p, "id", "") in enabled_set]
+            plugin_cfgs = {pid: {"enabled": True} for pid in enabled_set}
 
             def _on_prog(cur: int, tot: int, stage: str) -> None:
                 with _lock:
@@ -190,6 +209,7 @@ async def api_convert(
 
             res = convert_file(
                 tmp_in,
+                source_filename=filename,
                 output_format=fmt,
                 output_path=out_path,
                 ocr_enabled=ocr_enabled,
@@ -198,10 +218,30 @@ async def api_convert(
                 preserve_structure=preserve_structure,
                 page_range=page_range.strip() or None,
                 max_pages=max_pages if max_pages > 0 else None,
+                plugins=active_plugins,
+                plugin_configs=plugin_cfgs,
                 progress_callback=_on_prog,
                 cancel_event=cancel_ev,
             )
             res.doc.metadata.source_filename = filename
+
+            # Apply Smart Rename output filename cleanly if plugin produced a suggested_stem
+            sr_ext = res.doc.extensions.get("smart_rename")
+            if isinstance(sr_ext, dict) and sr_ext.get("suggested_stem") and out_path.is_file():
+                renamed = _allocate_output_path(f"{sr_ext['suggested_stem']}.{fmt}", fmt)
+                if renamed != out_path:
+                    out_path.replace(renamed)
+                    out_path = renamed
+
+            # Serialize safe plugin extension results (strip raw binary cover_bytes)
+            plugin_results: dict[str, Any] = {}
+            for k, v in res.doc.extensions.items():
+                if k.startswith("_"):
+                    continue
+                if isinstance(v, dict):
+                    plugin_results[k] = {ek: ev for ek, ev in v.items() if not isinstance(ev, (bytes, bytearray))}
+                else:
+                    plugin_results[k] = v
 
             job_id = uuid.uuid4().hex[:12]
             payload = {
@@ -214,6 +254,7 @@ async def api_convert(
                 "after_text": res.after_text,
                 "stats": res.doc.stats.to_dict(),
                 "metadata": res.doc.metadata.to_dict(),
+                "plugin_results": plugin_results,
                 "duration_ms": res.elapsed_ms,
             }
             with _lock:

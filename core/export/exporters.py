@@ -123,6 +123,11 @@ def export_document(
     if doc.metadata.author:
         book.add_author(normalize_text(doc.metadata.author))
 
+    # Optional sidecar cover payload (zero plugin imports in Core!)
+    cover_ext = doc.extensions.get("auto_cover")
+    if isinstance(cover_ext, dict) and isinstance(cover_ext.get("cover_bytes"), (bytes, bytearray)):
+        book.set_cover("cover.png", bytes(cover_ext["cover_bytes"]))
+
     ch = epub.EpubHtml(
         title=normalize_text(doc.metadata.title or out.stem),
         file_name="content.xhtml",

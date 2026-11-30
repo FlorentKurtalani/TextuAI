@@ -31,6 +31,7 @@ class CoreConversionResult:
 def convert_file(
     input_path: Path,
     *,
+    source_filename: str | None = None,
     output_format: str = "md",
     output_path: Path | None = None,
     ocr_enabled: bool = True,
@@ -55,6 +56,8 @@ def convert_file(
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )
+    if source_filename:
+        doc.metadata.source_filename = source_filename
     before_text = doc.snapshot_raw()
 
     doc = run_plugins(doc, "pre_clean", plugins, plugin_configs)
