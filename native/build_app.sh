@@ -101,7 +101,7 @@ p.lead {
 </head>
 <body>
 <p class="lead">Local document conversion and OCR for Apple Silicon.</p>
-<p>Extracts clean, reflowable text from PDFs, scans, ebooks, and scripts&#8212;removing headers, page numbers, broken line wraps, and fixed margins while isolating footnotes and structure. Runs entirely on-device via Apple MLX and Vision. Zero cloud uploads.</p>
+<p>Extracts clean, reflowable text from PDFs, scans, ebooks, and scripts&#8212;removing headers, page numbers, broken line wraps, and fixed margins while isolating footnotes and structure. Fast on-device Core with Apple Vision OCR; optional isolated AI modules (MLX, Ollama, GPT, Claude, Gemini) stay off unless you enable them.</p>
 </body>
 </html>
 CREDITS_EOF
@@ -115,10 +115,15 @@ fi
 
 # 5. Bundle 100% portable self-contained runtime (zero hardcoded user paths)
 echo "==> Bundling portable Apple Silicon Python 3.12 runtime..."
+# v3.0 Core-First layout: untouchable `core/` + isolated `plugins/` + slim `frontend_v3/` SPA
+# (+ shared brand assets in `frontend/assets/`). Legacy v2 `backend/` is no longer bundled.
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
-    "${REPO_DIR}/backend" "${RUNTIME_DIR}/"
+    "${REPO_DIR}/core" "${REPO_DIR}/plugins" "${RUNTIME_DIR}/"
 rsync -a --exclude '.DS_Store' \
-    "${REPO_DIR}/frontend" "${RUNTIME_DIR}/"
+    "${REPO_DIR}/frontend_v3" "${RUNTIME_DIR}/"
+mkdir -p "${RUNTIME_DIR}/frontend"
+rsync -a --exclude '.DS_Store' \
+    "${REPO_DIR}/frontend/assets" "${RUNTIME_DIR}/frontend/"
 
 # Resolve standalone relocatable Python 3.12 root (python-build-standalone from uv)
 PY_REAL="$("${VENV_PYTHON}" -c "import os, sys; print(os.path.realpath(sys.executable))")"
@@ -240,9 +245,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.1</string>
+    <string>3.0.0</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>11</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

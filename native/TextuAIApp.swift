@@ -194,7 +194,7 @@ final class TextuAIAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         process.currentDirectoryURL = URL(fileURLWithPath: workspacePath)
         process.arguments = [
             "-m", "uvicorn",
-            "backend.api.main:app",
+            "core.api:app",
             "--host", "127.0.0.1",
             "--port", "\(port)",
             "--log-level", "warning",

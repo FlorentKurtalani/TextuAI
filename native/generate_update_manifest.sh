@@ -8,7 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-2.1.1}"
+VERSION="${1:-3.0.0}"
 REPO_SLUG="${2:-FlorentKurtalani/TextuAI}"
 DMG_PATH="${3:-${REPO_DIR}/dist/TextuAI-AppleSilicon.dmg}"
 
@@ -26,7 +26,7 @@ SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
 RELEASED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DOWNLOAD_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${DMG_BASENAME}"
-RELEASE_NOTES="Release v2.1.1: Unique-word OCR correction patches with EditVeto validation, stricter selective MLX in Default mode, 35-second Book DNA and 90-second Stage 4 budgets, and live patch-batch progress."
+RELEASE_NOTES="Release v3.0.0: Core-First rewrite. Untouchable zero-AI Core (Apple Vision OCR + deterministic book cleaning, 35-158x faster on real rotated scans) with isolated opt-in plugins: Auto Cover, Smart Rename, KDP Validator, Deep MLX OCR, Ollama, OpenAI GPT, Anthropic Claude, Google Gemini (5% word-diff veto)."
 
 PYTHON_BIN="${REPO_DIR}/.venv/bin/python"
 if [ ! -x "${PYTHON_BIN}" ]; then
