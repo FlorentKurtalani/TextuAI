@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TextuAI</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Topbar (52px Draggable Header) -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <img src="/assets/logo-textuai-on-dark.svg" alt="" class="brand-logo logo-dark" width="24" height="24" />
+          <img src="/assets/logo-textuai-on-light.svg" alt="" class="brand-logo logo-light" width="24" height="24" />
+          <span class="brand-name">TextuAI</span>
+          <span class="core-badge">v3 Core</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="seg-pill" role="group" aria-label="Language">
+          <button type="button" class="seg-btn is-active" data-lang="en">EN</button>
+          <button type="button" class="seg-btn" data-lang="sq">SQ</button>
+        </div>
+        <button type="button" class="pill-btn" id="themeBtn" title="Toggle theme">◐</button>
+        <button type="button" class="pill-btn modules-pill" id="modulesBtn">
+          <span class="dot"></span>
+          <span data-i18n="topbar.modules">Modules</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <!-- Empty Dropzone -->
+      <section class="empty-stage" id="emptyStage">
+        <div class="dropzone" id="emptyDropzone" tabindex="0" role="button">
+          <h1 class="drop-title" data-i18n="empty.title">Drop documents, scans, or ebooks</h1>
+          <p class="drop-sub" data-i18n="empty.subtitle">Fast local conversion with Apple Vision OCR and deterministic book cleaning.</p>
+          <button type="button" class="btn-primary" id="chooseBtn">
+            <span data-i18n="empty.choose">Choose Files</span>
+            <kbd class="kbd">⌘O</kbd>
+          </button>
+          <p class="drop-formats">PDF · EPUB · MOBI · RTF · TXT · MD · FDX · PNG · JPG · HEIC · TIFF · WEBP</p>
+        </div>
+      </section>
+
+      <!-- Active 2-Pane Core Workspace -->
+      <section class="workspace is-hidden" id="workspace">
+        <aside class="sidebar">
+          <div class="queue-wrap">
+            <div class="section-head">
+              <span class="section-label"><span data-i18n="queue.files">Files</span> <span class="count-pill" id="queueCount">0</span></span>
+              <div class="head-actions">
+                <button type="button" class="ghost-btn" id="addMoreBtn" data-i18n="queue.add">+ Add</button>
+                <button type="button" class="ghost-btn" id="clearBtn" data-i18n="queue.clear">Clear</button>
+              </div>
+            </div>
+            <ul class="queue-list" id="queueList"></ul>
+          </div>
+
+          <div class="controls-dock">
+            <div class="control-group">
+              <span class="control-label" data-i18n="controls.format">Output Format</span>
+              <div class="format-pills" id="formatPills">
+                <button type="button" class="fmt-pill" data-fmt="txt"><span class="fmt-dot dot-txt"></span>TXT</button>
+                <button type="button" class="fmt-pill is-active" data-fmt="md"><span class="fmt-dot dot-md"></span>MD</button>
+                <button type="button" class="fmt-pill" data-fmt="pdf"><span class="fmt-dot dot-pdf"></span>PDF</button>
+                <button type="button" class="fmt-pill" data-fmt="epub"><span class="fmt-dot dot-epub"></span>EPUB</button>
+                <button type="button" class="fmt-pill" data-fmt="rtf"><span class="fmt-dot dot-rtf"></span>RTF</button>
+              </div>
+            </div>
+
+            <div class="control-group is-hidden" id="pageRangeGroup">
+              <label class="control-label" for="pageRangeInput" data-i18n="controls.pages">Pages (PDF)</label>
+              <input type="text" id="pageRangeInput" class="hairline-input" placeholder="e.g. 1-10" autocomplete="off" />
+            </div>
+
+            <!-- Strictly 2 Core Toggles -->
+            <div class="core-toggles">
+              <label class="toggle-row">
+                <span class="toggle-text">
+                  <span class="toggle-title" data-i18n="controls.clean">Clean Book Text</span>
+                  <span class="toggle-hint" data-i18n="controls.cleanHint">Headers, page numbers, hyphens &amp; ë/ç</span>
+                </span>
+                <input type="checkbox" id="toggleClean" checked />
+              </label>
+              <label class="toggle-row">
+                <span class="toggle-text">
+                  <span class="toggle-title" data-i18n="controls.ocr">Apple Vision OCR</span>
+                  <span class="toggle-hint" data-i18n="controls.ocrHint">Auto-orient scans &amp; images (~0.2s/p)</span>
+                </span>
+                <input type="checkbox" id="toggleOcr" checked />
+              </label>
+            </div>
+
+            <div class="cta-stack">
+              <div class="cta-row">
+                <button type="button" class="btn-primary btn-convert" id="convertBtn">
+                  <span id="convertLabel" data-i18n="controls.convert">Convert</span>
+                  <kbd class="kbd">⌘↵</kbd>
+                </button>
+                <button type="button" class="btn-stop is-hidden" id="stopBtn" data-i18n="controls.stop">Stop</button>
+              </div>
+              <button type="button" class="btn-secondary is-hidden" id="previewBtn" data-i18n="controls.preview">Preview 1–3</button>
+            </div>
+          </div>
+        </aside>
+
+        <section class="preview-pane">
+          <div class="progress-bar-wrap is-hidden" id="progressWrap">
+            <div class="progress-meta">
+              <span id="progressText">Converting…</span>
+              <span id="progressPct">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+          </div>
+
+          <div class="preview-head">
+            <div class="preview-title-wrap">
+              <h2 class="preview-title" id="previewTitle">—</h2>
+              <span class="lang-badge is-hidden" id="previewLang">SQ</span>
+            </div>
+            <div class="seg-pill" id="viewSeg">
+              <button type="button" class="seg-btn is-active" data-view="split" data-i18n="preview.split">Split Diff</button>
+              <button type="button" class="seg-btn" data-view="after" data-i18n="preview.after">After</button>
+              <button type="button" class="seg-btn" data-view="before" data-i18n="preview.before">Before</button>
+            </div>
+            <div class="preview-actions">
+              <button type="button" class="pill-btn" id="copyBtn" disabled data-i18n="preview.copy">Copy</button>
+              <button type="button" class="pill-btn" id="downloadBtn" disabled data-i18n="preview.download">Download</button>
+              <button type="button" class="pill-btn" id="revealBtn" disabled data-i18n="preview.reveal">Finder</button>
+            </div>
+          </div>
+
+          <div class="stats-strip is-hidden" id="statsStrip"></div>
+
+          <div class="preview-body" id="previewBody">
+            <div class="preview-placeholder" id="previewPending" data-i18n="preview.pending">Press Convert or ⌘↵ to process</div>
+            <div class="split-view is-hidden" id="splitView">
+              <div class="pane-col">
+                <div class="pane-label" data-i18n="preview.before">Before</div>
+                <pre class="code-pane" id="beforePane"></pre>
+              </div>
+              <div class="pane-col">
+                <div class="pane-label" data-i18n="preview.after">After</div>
+                <pre class="code-pane" id="afterPane"></pre>
+              </div>
+            </div>
+            <pre class="single-pane is-hidden" id="singlePane"></pre>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <!-- Independent Sidecar Modules Drawer -->
+    <div class="drawer-backdrop is-hidden" id="modulesBackdrop"></div>
+    <aside class="modules-drawer is-hidden" id="modulesDrawer" aria-label="Modules & Extensions">
+      <div class="drawer-head">
+        <div>
+          <h3 class="drawer-title" data-i18n="modules.title">Modules &amp; Extensions</h3>
+          <p class="drawer-sub" data-i18n="modules.sub">Isolated add-ons that never slow down or destabilize Core.</p>
+        </div>
+        <button type="button" class="ghost-btn" id="closeModulesBtn">✕</button>
+      </div>
+      <div class="modules-list" id="modulesList"></div>
+    </aside>
+
+    <input type="file" id="fileInput" multiple class="is-hidden"
+      accept=".pdf,.epub,.mobi,.azw3,.rtf,.txt,.md,.markdown,.fdx,.png,.jpg,.jpeg,.heic,.heif,.tif,.tiff,.webp" />
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
