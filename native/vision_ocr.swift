@@ -43,7 +43,8 @@ private func groupAndSortLinesDetailed(_ fragments: [TextFragment]) -> [GroupedL
             let candidateLine = lines[idx]
             let avgMidY = candidateLine.map(\.box.midY).reduce(0, +) / CGFloat(candidateLine.count)
             let avgHeight = candidateLine.map(\.box.height).reduce(0, +) / CGFloat(candidateLine.count)
-            let tolerance = max(avgHeight, frag.box.height) * 0.55
+            // Clamp tolerance to 0.035 (3.5% of page height) so a tall/vertical box can never merge 40%+ of a page.
+            let tolerance = min(0.035, max(avgHeight, frag.box.height) * 0.55)
 
             if abs(frag.box.midY - avgMidY) <= tolerance {
                 let lineMinX = candidateLine.map(\.box.minX).min() ?? 0
